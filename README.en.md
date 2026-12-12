@@ -8,6 +8,14 @@ With it installed, reasoning rows fold themselves away when thinking ends, proce
 
 ## What it does
 
+- **Task progress in the session panel.** Click the tree title to open the active plan. See weighted progress, blockers and the latest update. Running tasks use the sidebar spinner and completed tasks get a circled check. Expand finished items once the plan is complete or more than three top-level tasks are done. You can also remove an imported draft here. When there is no active tree, the panel shows regular todos.
+- **Progress reports.** Scroll through saved reports for this session, newest first. Hover over a summary to read progress, open questions and suggested actions in a scrollable preview. Click it to open that report in Timeline. The section stays hidden until a report exists.
+- **Agent Teams.** Toggle collaboration directly in the model menu. Hover over the info icon for details. Once a model has been used in the session, dsh still asks before turning collaboration off.
+
+**Task progress and todos stay in the session panel.** Closing the panel, collapsing a section or switching to a narrow window keeps the composer clear. The same applies if the panel is unavailable. Queued messages, approvals and progress cards in chat keep their usual positions.
+
+### Other chat features
+
 - **Self-folding reasoning rows**: a reasoning row expands while thinking and folds when it ends; once you touch it yourself, it stops moving.
 - **Self-folding process groups and program rows**: a process group expands when a tool call starts and folds when that stretch ends, with a roller-blind transition in both directions. A row whose body holds several cards (`run_code`'s program plus its output) rolls as one blind, not card by card. In newer dsh, `run_code` sub-calls live in a program row: it opens while the program runs, folds when it succeeds, and stays open if it errors or is stopped; several program rows act one at a time, never racing for the same animation. All three share one "Automatic folding" switch on the Plugins page. A height-capped process group in standard / compact scrolls vertically only — that rule is always on and is not behind any switch. When dsh's own collapse timing is set to "on next message", the collapse at the end of a stretch is left to dsh; while dsh's own fold animation is driving a row (`data-chat-motion`), the plugin stays out of the way too.
 - **File change rows**: write / edit calls inside `run_code` show their diff lines right in the chat area For direct calls, the path, input size and `+n -m` appear while the arguments are still streaming, both counts growing as the content arrives (each starts counting as soon as its own field arrives, and neither waits for the path — a write puts `file_path` last); the digits at the end of the row pop on a beat so each reel turn plays out in full (same for a write and an edit), and switch to live following once the call settles (on by default; turn it off on the Plugins page).
@@ -74,9 +82,11 @@ Every switch lives on the plugin's own row on the **Plugins** page:
 
 ## Compatibility
 
+- The session panel and team toggle were checked against dsh `0.3.0-rc.1`. Task trees and reports use the experimental Timeline plugin. Reports cover the whole session and remain available across tree changes. Chat UX reads saved reports without enabling timed reports or making extra model calls. The toggle appears only in eligible root sessions.
+
 - Targets the newest RC and the newest Alpha of both dsh lines (web and desktop). **The minimum supported release is `0.2.2-rc.1`** (from `0.3.2` on); `0.2.1` and older are no longer supported and get no fallbacks.
 - Verified against dsh `0.2.2-rc.2` on 2026-11-13: every one of the plugin's 44 `data-*` attributes, 47 design tokens, 3 seat names, the `configForms` service, 24 locale keys and 4 settings fields still resolves.
-- **The platform module export surface has to be re-checked every release.** `0.2.2-rc.2` deleted `useAnchoredPosition` from `ui-primitives`: no attribute or token changed, only a function went away, and the cache-hit pill crashed on every render and silently fell back to the built-in one. The plugin uses 5 of that table's 11 modules (`react`, `react-dom`, `react-dom/client`, `@deepseek-ai/cordis`, `@deepseek-ai/dsh-client-ui-primitives`), 15 symbols in total.
+- **The platform module export surface has to be re-checked every release.** `0.2.2-rc.2` deleted `useAnchoredPosition` from `ui-primitives`: no attribute or token changed, only a function went away, and the cache-hit pill crashed on every render and silently fell back to the built-in one. The plugin uses 5 of that table's 11 modules (`react`, `react-dom`, `react-dom/client`, `@deepseek-ai/cordis`, `@deepseek-ai/dsh-client-ui-primitives`). Check Switch, HoverCard, HoverCardGroup, StateDot and the icon exports on each upgrade.
 - Node `^22.19.0 || >=24.0.0`.
 
 ## About this repository

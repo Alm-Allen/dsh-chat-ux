@@ -24,9 +24,22 @@ declare module "@deepseek-ai/dsh-client-ui-primitives" {
         checked: boolean
         onChange: (next: boolean) => void
         label: string
+        describedBy?: string
         disabled?: boolean
         className?: string | undefined
     }): ReactElement
+
+    export function HoverCard(props: {
+        anchor: ReactNode
+        content: ReactNode
+        side?: "start" | "end"
+        surface?: "theme" | "dark"
+        grouped?: boolean
+        openDelayMs?: number
+    }): ReactElement
+
+    export function HoverCardGroup(props: {children: ReactNode}): ReactElement
+    export function IconInfoOutlineRegular(props: IconProps): ReactElement
 
     // 分段控件的一段
     export interface SegmentedControlOption<Value extends string> {
@@ -131,6 +144,15 @@ declare module "@deepseek-ai/dsh-client-ui-primitives" {
     export function IconInspectOutlineRegular(props: IconProps): ReactElement
 
     export function IconDatabaseOutlineRegular(props: IconProps): ReactElement
+
+    export function StateDot(props: {state: "ongoing", size?: number | undefined}): ReactElement
+    export function IconCheckCircleOutlineMedium(props: IconProps): ReactElement
+    export function IconChevronDownOutlineRegular(props: IconProps): ReactElement
+    export function IconChevronRightOutlineRegular(props: IconProps): ReactElement
+    export function IconRightUpOutlineRegular(props: IconProps): ReactElement
+    export function IconPauseOutlineRegular(props: IconProps): ReactElement
+    export function IconWarningTriangleOutlineRegular(props: IconProps): ReactElement
+    export function IconCloseOutlineRegular(props: IconProps): ReactElement
 
     // 点到锚点与面板之外时关掉
     export function useDismissOnOutsidePointer(

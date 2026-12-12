@@ -53,6 +53,8 @@ const composer_glass_1 = require("./chat/composer-glass/composer-glass");
 const composer_glass_styles_1 = require("./chat/composer-glass/composer-glass-styles");
 const context_meter_pie_1 = require("./chat/context-meter/context-meter-pie");
 const file_mutation_row_1 = require("./chat/file-mutation/file-mutation-row");
+const team_toggle_1 = require("./chat/team-toggle");
+const report_section_1 = require("./chat/timeline/report-section");
 const call_appeared_1 = require("./chat/follow/call-appeared");
 const fold_glide_1 = require("./chat/fold/fold-glide");
 const fold_observers_1 = require("./chat/fold/fold-observers");
@@ -64,6 +66,7 @@ const settings_card_1 = require("./settings/settings-card");
 const settings_scope_1 = require("./settings/settings-scope");
 const transcript_default_1 = require("./settings/transcript-default");
 const styles_1 = require("./styles");
+const timeline_section_1 = require("./chat/timeline/timeline-section");
 /**
  * 必须的客户端服务：slots 承载插件管理页那个座位，configForms 提供这个插件的配置表单。
  * 后者由 @deepseek-ai/dsh-client-ui-settings 提供，而它自己声明了 remote 与 remote.settings，
@@ -289,6 +292,9 @@ function apply(ctx) {
     // 与 order、更低的 priority 接管它（内置是默认的 0），换成恒取一位小数、按四档取色的那一枚；
     // 档位读的是 dsh 自己那份 ui-chat 表单，读者的「简洁」与「详细」照旧生效
     (0, cache_hit_pill_1.installCacheHitPill)(services.slots, services.configForms);
+    (0, timeline_section_1.installTimelineSection)(services.slots, services.configForms, () => services.reflect.get("locale"));
+    (0, report_section_1.installReportSection)(services.slots, () => services.reflect.get("sidebarRight"), () => services.reflect.get("locale")?.getSnapshot().active ?? navigator.language);
+    (0, team_toggle_1.installTeamToggle)(services.slots);
     ctx.effect(() => {
         syncPie();
         return () => {
@@ -4190,6 +4196,168 @@ body {
 `;
     };
 
+    __registry["chat/team-toggle.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.TEAM_CSS = void 0;
+exports.installTeamToggle = installTeamToggle;
+const jsx_runtime_1 = require("react/jsx-runtime");
+const react_1 = require("react");
+const dsh_client_ui_primitives_1 = require("@deepseek-ai/dsh-client-ui-primitives");
+const native_entry_1 = require("./native-entry");
+function installTeamToggle(slots) {
+    const name = "conversation.input.model.options";
+    (0, native_entry_1.followNativeEntry)(slots, name, "conversation.input.model.pane", "agent-team", entry => {
+        if (!entry.inject || entry.locale !== "agent-team")
+            return;
+        // 沿用原生二级页按会话绑定的写入和确认操作，插件不持有另一份团队状态。
+        return slots.register({ name, id: "agent-team", priority: -1, locale: entry.locale, inject: entry.inject }, TeamToggle);
+    });
+}
+function TeamToggle(props) {
+    const child = props.useSession(session => session.subagent !== null);
+    const listedChild = props.useSessions(state => state.byId[props.sessionId]?.origin === "subagent");
+    if (child || listedChild)
+        return null;
+    return (0, jsx_runtime_1.jsx)(RootToggle, { ...props }, props.sessionId);
+}
+function RootToggle({ useProjection, locked, dismiss, selectTeamMode, requestDisableConfirmation, reportFailure, t }) {
+    const mode = useProjection("agentTeam");
+    const selection = useProjection("modelSelection");
+    const [pending, setPending] = (0, react_1.useState)(false);
+    const description = (0, react_1.useId)();
+    if (!mode)
+        return null;
+    const disabled = locked || pending || !selection;
+    const select = async (enabled) => {
+        if (disabled)
+            return;
+        if (!enabled && selection.lastUsed !== null) {
+            dismiss();
+            requestDisableConfirmation();
+            return;
+        }
+        setPending(true);
+        try {
+            const message = await selectTeamMode(enabled);
+            if (message !== null)
+                reportFailure(t("mode.failed", { message }));
+        }
+        catch (error) {
+            reportFailure(t("mode.failed", { message: error instanceof Error ? error.message : String(error) }));
+        }
+        finally {
+            setPending(false);
+        }
+    };
+    return (0, jsx_runtime_1.jsxs)("div", { "data-ux-team": "", "aria-disabled": disabled, onClick: event => {
+            if (!event.target.closest("button, [data-ux-team-info]"))
+                void select(!mode.enabled);
+        }, children: [(0, jsx_runtime_1.jsx)("span", { children: t("command.title") }), (0, jsx_runtime_1.jsx)("span", { "data-ux-team-info": "", children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.HoverCard, { surface: "theme", anchor: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconInfoOutlineRegular, { size: 13 }), content: t("mode.description") }) }), (0, jsx_runtime_1.jsx)("span", { id: description, hidden: true, children: t("mode.description") }), (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { label: t("mode.label"), describedBy: description, checked: mode.enabled, disabled: disabled, onChange: select })] });
+}
+exports.TEAM_CSS = `
+[data-ux-team] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 8px;
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary);
+  border-radius: var(--dsw-radius-md, 6px);
+  cursor: pointer;
+}
+[data-ux-team] > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+[data-ux-team] > button { margin-inline-start: auto; flex: none; }
+[data-ux-team-info] { color: var(--dsw-alias-label-tertiary); cursor: help; line-height: 0; }
+[data-ux-team][aria-disabled=true] { cursor: default; opacity: .6; }
+[data-ux-team][aria-disabled=false]:is(:hover, :focus-within) { background: var(--dsw-alias-interactive-bg-hover, #8882); }
+`;
+    };
+
+    __registry["chat/native-entry.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.followNativeEntry = followNativeEntry;
+// 目标座位和提供操作的插件可以任意先后加载。只在原生条目更替时重挂，卸载后交回座位。
+function followNativeEntry(slots, target, source, key, install) {
+    slots.inject(target, () => {
+        let current;
+        let dispose;
+        const sync = () => {
+            const next = slots.entriesOfSlot(source).find(entry => entry.options.key === key);
+            if (next === current)
+                return;
+            dispose?.();
+            current = next;
+            dispose = next ? install(next) : undefined;
+        };
+        sync();
+        const stop = slots.subscribe(source, sync);
+        return () => {
+            stop();
+            dispose?.();
+        };
+    });
+}
+    };
+
+    __registry["chat/timeline/report-section.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.installReportSection = installReportSection;
+const jsx_runtime_1 = require("react/jsx-runtime");
+const react_1 = require("react");
+const dsh_client_ui_primitives_1 = require("@deepseek-ai/dsh-client-ui-primitives");
+const native_entry_1 = require("../native-entry");
+function installReportSection(slots, sidebar, language) {
+    const name = "conversation.session.panel.section";
+    (0, native_entry_1.followNativeEntry)(slots, name, "sidebar.right.pane.tab", "@deepseek-ai/dsh-timeline", entry => {
+        if (!entry.store || entry.locale !== "timeline")
+            return;
+        // 与原生时间线共用同一会话的视图状态，直接定位报告，不依赖时间轴是否已渲染该时间段。
+        return slots.register({
+            name, id: "chat-ux-reports", order: 160, store: entry.store, locale: entry.locale,
+            label: () => language().startsWith("zh") ? "进展报告" : "Progress reports",
+        }, function ReportSection({ sessionId, useProjection, useStore, actions, t }) {
+            const source = useProjection("timeline")?.reports;
+            const tasks = useStore(state => state.details.tasks);
+            const reports = (0, react_1.useMemo)(() => source?.filter(report => report.source === "model")
+                .sort((a, b) => b.end - a.end || a.level - b.level), [source]);
+            const locale = language();
+            const format = (0, react_1.useMemo)(() => new Intl.DateTimeFormat(locale, {
+                month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+            }), [locale]);
+            if (!reports?.length)
+                return null;
+            return (0, jsx_runtime_1.jsx)("div", { "data-ux-reports": "", children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.HoverCardGroup, { children: reports.map(report => {
+                        const range = format.formatRange(report.start, report.end);
+                        const summary = report.summary;
+                        return (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.HoverCard, { side: "start", surface: "theme", grouped: true, openDelayMs: 280, anchor: (0, jsx_runtime_1.jsxs)("button", { type: "button", "data-ux-report": "", onClick: () => {
+                                    const controller = sidebar();
+                                    if (!controller)
+                                        return;
+                                    actions.update({
+                                        tab: "timeline",
+                                        details: { tasks, timeline: [{ target: { kind: "report", report: report.id }, scrollTop: 0 }] },
+                                    });
+                                    controller.openTabIn(sessionId, "timeline");
+                                }, children: [(0, jsx_runtime_1.jsxs)("span", { "data-ux-range": "", children: [(0, jsx_runtime_1.jsx)("time", { children: range }), (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconRightUpOutlineRegular, { size: 14 })] }), (0, jsx_runtime_1.jsx)("span", { "data-ux-summary": "", children: summary.progress[0] }), (0, jsx_runtime_1.jsxs)("span", { "data-ux-counts": "", children: [report.level > 0 && (0, jsx_runtime_1.jsxs)("span", { children: [t("level"), " ", report.level + 1] }), summary.uncertainties.length > 0 && (0, jsx_runtime_1.jsxs)("span", { children: [t("uncertainties"), " ", summary.uncertainties.length] }), summary.userActions.length > 0 && (0, jsx_runtime_1.jsxs)("b", { children: [t("userActions"), " ", summary.userActions.length] })] })] }), content: (0, jsx_runtime_1.jsx)(ReportPreview, { report: report, range: range, t: t }) }, report.id);
+                    }) }) }, sessionId);
+        });
+    });
+}
+function ReportPreview({ report, range, t }) {
+    return (0, jsx_runtime_1.jsxs)("div", { "data-ux-report-preview": "", children: [(0, jsx_runtime_1.jsxs)("time", { children: [range, " \u00B7 ", t("level"), " ", report.level + 1] }), groups.map(group => {
+                const lines = report.summary[group];
+                if (!lines.length)
+                    return null;
+                return (0, jsx_runtime_1.jsxs)("div", { children: [(0, jsx_runtime_1.jsx)("strong", { children: t(group === "progress" ? "reportProgress" : group) }), (0, jsx_runtime_1.jsx)("ul", { children: lines.map((line, index) => (0, jsx_runtime_1.jsx)("li", { children: line }, index)) })] }, group);
+            })] });
+}
+const groups = ["progress", "uncertainties", "userActions"];
+    };
+
     __registry["chat/follow/call-appeared.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -7804,6 +7972,8 @@ const context_meter_styles_1 = require("./chat/context-meter/context-meter-style
 const file_mutation_styles_1 = require("./chat/file-mutation/file-mutation-styles");
 const follow_probe_styles_1 = require("./chat/follow/follow-probe-styles");
 const fold_motion_styles_1 = require("./chat/fold/fold-motion-styles");
+const timeline_styles_1 = require("./chat/timeline/timeline-styles");
+const team_toggle_1 = require("./chat/team-toggle");
 // 注入样式表的固定 id，用于卸载和排查
 exports.STYLE_ID = "dsh-chat-ux-style";
 // 聊天区样式表
@@ -7897,7 +8067,7 @@ exports.CHAT_AREA_CSS = `/* dsh-chat-ux —— 聊天区 */
  * 注入的那一张样式表：本插件拥有的常驻规则，按下面的顺序拼起来。
  * 加了带 CSS 的特性，把它的 CSS 加进这张清单，入口只认这一处，不再自己拼
  */
-exports.ALL_CSS = [exports.CHAT_AREA_CSS, follow_probe_styles_1.FOLLOW_PROBE_CSS, send_flight_styles_1.SEND_FLIGHT_CSS, ramp_1.RAMP_TONE_CSS, reel_styles_1.REEL_CSS, config_card_styles_1.CARD_CSS, caret_motion_styles_1.CARET_MOTION_CSS, cache_hit_styles_1.CACHE_HIT_CSS, context_meter_styles_1.CONTEXT_METER_CSS, file_mutation_styles_1.FILE_MUTATION_CSS, fold_motion_styles_1.FOLD_MOTION_CSS, composer_glass_styles_1.COMPOSER_GLASS_CSS, composer_scroll_styles_1.COMPOSER_SCROLL_CSS].join("\n");
+exports.ALL_CSS = [exports.CHAT_AREA_CSS, follow_probe_styles_1.FOLLOW_PROBE_CSS, send_flight_styles_1.SEND_FLIGHT_CSS, ramp_1.RAMP_TONE_CSS, reel_styles_1.REEL_CSS, config_card_styles_1.CARD_CSS, caret_motion_styles_1.CARET_MOTION_CSS, cache_hit_styles_1.CACHE_HIT_CSS, context_meter_styles_1.CONTEXT_METER_CSS, file_mutation_styles_1.FILE_MUTATION_CSS, fold_motion_styles_1.FOLD_MOTION_CSS, composer_glass_styles_1.COMPOSER_GLASS_CSS, composer_scroll_styles_1.COMPOSER_SCROLL_CSS, timeline_styles_1.TIMELINE_CSS, team_toggle_1.TEAM_CSS].join("\n");
     };
 
     __registry["chat/send-flight/send-flight-styles.js"] = function (module, exports, require) {
@@ -8147,6 +8317,337 @@ exports.FOLD_MOTION_CSS = `
   flex: none !important;
 }
 `;
+    };
+
+    __registry["chat/timeline/timeline-styles.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.TIMELINE_CSS = void 0;
+exports.TIMELINE_CSS = `
+/* 保留时间线原生操作，面板关闭时也不在输入区展示任务。队列共用此插槽。 */
+[data-slot="conversation.input.dock"] section[data-current-tree],
+[data-slot="conversation.input.dock"] [data-testid="todo-panel"] {
+  display: none !important;
+}
+
+[data-ux-timeline] {
+  --active: var(--dsw-alias-state-business-primary, #4985ed);
+  --done: var(--dsw-alias-state-success-primary, #21b968);
+  --blocked: var(--dsw-alias-state-warn-primary, #db8723);
+  --muted: var(--dsw-alias-label-secondary, currentColor);
+  margin: 0 6px 6px;
+  font-size: 13px;
+  line-height: 20px;
+}
+[data-ux-timeline] button:not([hidden]), [data-ux-timeline] li:not(:has(> button)) {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  min-width: 0;
+}
+[data-ux-timeline] button {
+  width: 100%;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+[data-ux-timeline] button:enabled:hover { background: var(--dsw-alias-interactive-bg-hover, #8882); }
+[data-ux-timeline] button:disabled { opacity: .55; cursor: wait; }
+[data-ux-timeline] [data-ux-remove] { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+[data-ux-timeline] svg { display: block; flex-shrink: 0; }
+[data-ux-tree] > span:first-child, [data-ux-mark] + span {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-ux-timeline] [data-ux-tree] { font-weight: 500; }
+[data-ux-tree] strong { font-weight: 500; font-variant-numeric: tabular-nums; }
+[data-ux-timeline] [role="progressbar"] {
+  display: flex;
+  height: 5px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--dsw-alias-border-l2, #8883);
+  margin: 4px 4px 8px;
+}
+[data-ux-timeline] [data-part="done"] { background: var(--done); }
+[data-ux-timeline] [data-part="active"] { background: var(--active); opacity: .65; }
+[data-ux-timeline] [data-part="blocked"] { background: var(--blocked); }
+@media (prefers-reduced-motion: no-preference) {
+  [data-ux-timeline] [data-part] { transition: width 180ms ease-out; }
+}
+[data-ux-timeline] ul { margin: 0; padding: 0; list-style: none; }
+[data-ux-timeline] > ul { max-height: 208px; overflow-y: auto; scrollbar-width: thin; }
+[data-ux-timeline] li { color: var(--muted); }
+[data-ux-timeline] li > ul { margin-inline-start: 10px; padding-inline-start: 5px; border-inline-start: 1px solid var(--dsw-alias-border-l2, #8883); }
+[data-ux-mark], [data-ux-chevron] {
+  display: grid;
+  place-items: center;
+  flex: 0 0 16px;
+  height: 16px;
+}
+[data-ux-mark="pending"]::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+}
+[data-ux-mark="active"] + span { color: var(--dsw-alias-label-primary); font-weight: 500; }
+[data-ux-mark="done"] { color: var(--done); }
+[data-ux-mark="blocked"] { color: var(--blocked); }
+[data-ux-timeline] p {
+  margin: 5px 4px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+[data-ux-blocked] { border-inline-start: 2px solid var(--blocked); padding-inline-start: 8px; }
+[data-ux-blocked] b { display: block; }
+
+[data-ux-reports], [data-ux-report-preview] {
+  max-height: min(250px, 34vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+[data-ux-reports] { margin: 0 4px 4px; }
+[data-ux-report] {
+  display: block;
+  width: 100%;
+  padding: 7px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+[data-ux-report]:is(:hover, :focus-visible) { background: var(--dsw-alias-interactive-bg-hover, #8882); }
+[data-ux-range], [data-ux-counts], [data-ux-report-preview] time {
+  display: flex;
+  align-items: center;
+  gap: 0 8px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+[data-ux-range] { justify-content: space-between; font-variant-numeric: tabular-nums; }
+[data-ux-summary] {
+  margin-top: 3px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+[data-ux-counts] { flex-wrap: wrap; }
+[data-ux-counts] b { font-weight: 500; color: var(--dsw-alias-state-warn-primary, #db8723); }
+div:has(> [data-ux-report-preview]) { width: min(400px, 100vw - 24px); }
+[data-ux-report-preview] { max-height: min(460px, 65vh); padding-inline-end: 5px; }
+[data-ux-report-preview] strong { display: block; margin-top: 10px; }
+[data-ux-report-preview] ul { padding-inline-start: 18px; margin: 4px 0; list-style: disc; }
+[data-ux-report-preview] li { white-space: pre-wrap; margin-block: 4px; }
+`;
+    };
+
+    __registry["chat/timeline/timeline-section.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.installTimelineSection = installTimelineSection;
+const jsx_runtime_1 = require("react/jsx-runtime");
+const react_1 = require("react");
+const dsh_client_ui_primitives_1 = require("@deepseek-ai/dsh-client-ui-primitives");
+const task_progress_1 = require("./task-progress");
+function installTimelineSection(slots, forms, locale) {
+    const name = "conversation.session.panel.section";
+    slots.inject(name, () => {
+        const chinese = () => (locale()?.getSnapshot().active ?? navigator.language).startsWith("zh");
+        const settings = forms.get("timeline-experimental");
+        const subscribe = (notify) => settings.subscribe(notify);
+        const read = () => settings.getSnapshot().value;
+        return slots.register({
+            name, id: "chat-ux-timeline", order: 150,
+            label: () => chinese() ? "任务进展" : "Task progress",
+        }, function TimelineSection({ sessionId, useProjection, useSession }) {
+            const view = useProjection("timeline");
+            const todos = useProjection("todos");
+            const tree = view?.trees.find(tree => tree.id === view.activeTreeId);
+            const summary = (0, react_1.useMemo)(() => tree ? (0, task_progress_1.measureTasks)(tree.tasks) : null, [tree]);
+            const draft = useSession(session => session.blank && !session.running &&
+                !session.awaitingFirstTurn && session.pendingSubmissions.length === 0);
+            const preferences = (0, react_1.useSyncExternalStore)(subscribe, read);
+            const zh = chinese();
+            const labels = zh ? chineseStatus : englishStatus;
+            if (!tree) {
+                if (!todos?.length)
+                    return null;
+                const counts = { done: 0, active: 0, pending: 0 };
+                for (const item of todos)
+                    counts[todoStatus[item.status]]++;
+                return (0, jsx_runtime_1.jsxs)("div", { "data-ux-timeline": "", children: [(0, jsx_runtime_1.jsx)("p", { children: todoParts.filter(part => counts[part]).map(part => labels[part] + " " + counts[part]).join(" · ") }), (0, jsx_runtime_1.jsx)("ul", { children: todos.map(item => {
+                                const status = todoStatus[item.status];
+                                const title = labels[status] + " · " + item.content;
+                                return (0, jsx_runtime_1.jsxs)("li", { title: title, "aria-label": title, children: [(0, jsx_runtime_1.jsx)(TaskMark, { status: status }), (0, jsx_runtime_1.jsx)("span", { children: item.content })] }, item.content);
+                            }) })] }, sessionId);
+            }
+            const decimals = preferences?.progressDecimals ?? 2;
+            const progress = summary?.progress ?? 0;
+            const limit = progress < 1 ? 100 - 10 ** -decimals : 100;
+            const percent = Math.min(limit, progress * 100).toFixed(decimals);
+            const latest = summary?.latest;
+            return (0, jsx_runtime_1.jsxs)("div", { "data-ux-timeline": "", children: [(0, jsx_runtime_1.jsxs)("button", { type: "button", "data-ux-tree": "", title: tree.title, "aria-label": (zh ? "切换任务树 " : "Toggle task tree ") + tree.title, onClick: event => {
+                            // 让原生进度条负责从历史树或报告页切回当前树，保留时间线自己的选择状态
+                            const scroll = event.currentTarget.closest("[data-conversation-scroll]");
+                            scroll?.querySelector(nativeBar)?.click();
+                        }, children: [(0, jsx_runtime_1.jsx)("span", { children: tree.title }), (0, jsx_runtime_1.jsxs)("strong", { children: [percent, "%"] }), (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconRightUpOutlineRegular, { size: 16 })] }), (0, jsx_runtime_1.jsx)("div", { role: "progressbar", "aria-label": tree.title, "aria-valuenow": Number(percent), children: !summary || preferences?.segmentedProgress === false
+                            ? (0, jsx_runtime_1.jsx)("i", { "data-part": "done", style: { width: percent + "%" } })
+                            : progressParts.map(part => (0, jsx_runtime_1.jsx)("i", { "data-part": part, style: { width: summary.parts[part] * 100 + "%" }, title: labels[part] + " " + (summary.parts[part] * 100).toFixed(decimals) + "%" }, part)) }), draft && (0, jsx_runtime_1.jsx)(DraftRemoval, {}), summary?.blockers.map(task => (0, jsx_runtime_1.jsxs)("p", { "data-ux-blocked": "", title: task.note.trim() || task.details.trim(), children: [(0, jsx_runtime_1.jsxs)("b", { children: [labels.blocked, " \u00B7 ", task.title] }), task.note.trim() || task.details.trim()] }, task.id)), summary && (0, jsx_runtime_1.jsx)(TaskList, { branches: summary.children, labels: labels, complete: summary.status === "done" }), latest && summary && !summary.blockers.some(task => (task.note.trim() || task.details.trim()) === latest.note.trim()) && summary.status !== "done" &&
+                        (0, jsx_runtime_1.jsxs)("p", { "data-ux-latest": "", title: latest.title + " · " + latest.note, children: [(0, jsx_runtime_1.jsx)("b", { children: zh ? "最近进展" : "Latest" }), " ", latest.note] })] }, JSON.stringify([sessionId, tree.id]));
+        });
+    });
+}
+const nativeBar = ':scope > [data-composer-seat] [data-slot="conversation.input.dock"] section[data-current-tree] > [data-status]';
+const nativeRemove = nativeBar + ' button[aria-label]:has([data-icon="dsw-icon-close-outline-regular"])';
+const chineseStatus = { active: "进行中", done: "已完成", blocked: "已阻塞", pending: "待开始", paused: "已暂停" };
+const englishStatus = { active: "Active", done: "Done", blocked: "Blocked", pending: "Pending", paused: "Paused" };
+const todoStatus = { completed: "done", in_progress: "active", pending: "pending" };
+const todoParts = ["done", "active", "pending"];
+const progressParts = [...todoParts, "blocked"];
+function DraftRemoval() {
+    const button = (0, react_1.useRef)(null);
+    const [label, setLabel] = (0, react_1.useState)("");
+    const [disabled, setDisabled] = (0, react_1.useState)(true);
+    // 原生按钮负责草稿校验、删除和清理选中态，失败时会把重试提示写进 aria-label。
+    (0, react_1.useLayoutEffect)(() => {
+        const scroll = button.current?.closest("[data-conversation-scroll]");
+        // 输入状态就绪后才会挂载 dock，草稿期间从稳定的输入区座位等它出现。
+        const seat = scroll?.querySelector(":scope > [data-composer-seat]");
+        if (!scroll || !seat)
+            return;
+        const sync = () => {
+            const remove = scroll.querySelector(nativeRemove);
+            setLabel(remove?.getAttribute("aria-label") ?? "");
+            setDisabled(remove?.disabled ?? true);
+        };
+        sync();
+        const observer = new MutationObserver(sync);
+        observer.observe(seat, { subtree: true, childList: true, attributeFilter: ["disabled", "aria-label"] });
+        return () => observer.disconnect();
+    }, []);
+    return (0, jsx_runtime_1.jsxs)("button", { ref: button, type: "button", "data-ux-remove": "", hidden: !label, disabled: disabled, onClick: event => {
+            event.stopPropagation();
+            event.currentTarget.closest("[data-conversation-scroll]")?.querySelector(nativeRemove)?.click();
+        }, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconCloseOutlineRegular, { size: 16 }), (0, jsx_runtime_1.jsx)("span", { "aria-live": "polite", children: label })] });
+}
+function TaskMark({ status }) {
+    return (0, jsx_runtime_1.jsxs)("span", { "aria-hidden": "true", "data-ux-mark": status, children: [status === "done" && (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconCheckCircleOutlineMedium, { size: 14 }), status === "active" && (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.StateDot, { state: "ongoing", size: 14 }), status === "paused" && (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconPauseOutlineRegular, { size: 14 }), status === "blocked" && (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconWarningTriangleOutlineRegular, { size: 14 })] });
+}
+function Chevron({ expanded }) {
+    return (0, jsx_runtime_1.jsx)("span", { "data-ux-chevron": "", children: expanded ? (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconChevronDownOutlineRegular, { size: 14 }) : (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconChevronRightOutlineRegular, { size: 14 }) });
+}
+function TaskList({ branches, labels, complete }) {
+    const [showCompleted, setShowCompleted] = (0, react_1.useState)(false);
+    const completed = branches.filter(branch => branch.status === "done").length;
+    const fold = complete || completed > 3;
+    return (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [fold && (0, jsx_runtime_1.jsxs)("button", { type: "button", "data-ux-completed": "", "aria-expanded": showCompleted, onClick: () => setShowCompleted(!showCompleted), children: [(0, jsx_runtime_1.jsx)(Chevron, { expanded: showCompleted }), labels.done, " \u00B7 ", completed] }), (0, jsx_runtime_1.jsx)("ul", { hidden: complete && !showCompleted, children: branches.map(branch => {
+                    if (fold && !showCompleted && branch.status === "done")
+                        return null;
+                    return (0, jsx_runtime_1.jsx)(TaskRow, { branch: branch, labels: labels }, branch.task.id);
+                }) })] });
+}
+function TaskRow({ branch, labels }) {
+    const [manual, setManual] = (0, react_1.useState)(undefined);
+    const expanded = manual ?? (branch.status === "active" || branch.blocked);
+    const title = labels[branch.status] + " · " + branch.task.title;
+    const content = (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(TaskMark, { status: branch.status }), (0, jsx_runtime_1.jsx)("span", { children: branch.task.title })] });
+    if (!branch.children.length)
+        return (0, jsx_runtime_1.jsx)("li", { title: title, "aria-label": title, children: content });
+    return (0, jsx_runtime_1.jsxs)("li", { children: [(0, jsx_runtime_1.jsxs)("button", { type: "button", title: title, "aria-label": title, "aria-expanded": expanded, onClick: () => setManual(!expanded), children: [content, (0, jsx_runtime_1.jsx)(Chevron, { expanded: expanded })] }), expanded && (0, jsx_runtime_1.jsx)("ul", { children: branch.children.map(child => (0, jsx_runtime_1.jsx)(TaskRow, { branch: child, labels: labels }, child.task.id)) })] });
+}
+    };
+
+    __registry["chat/timeline/task-progress.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.measureTasks = measureTasks;
+// 与 dsh 时间线的 measureAll 一致，父任务只决定同级权重，完成度由子任务决定
+function measureTasks(tasks) {
+    const groups = new Map();
+    let latest;
+    for (const task of tasks) {
+        if (task.status === "retired")
+            continue;
+        const siblings = groups.get(task.parent) ?? [];
+        siblings.push(task);
+        groups.set(task.parent, siblings);
+        if (task.note.trim() && (!latest || task.updatedAt >= latest.updatedAt))
+            latest = task;
+    }
+    const blockers = [];
+    function measureGroup(parent) {
+        const parts = { done: 0, active: 0, pending: 0, blocked: 0 };
+        const siblings = groups.get(parent) ?? [];
+        const largest = Math.max(...siblings.map(task => task.timeShare));
+        const total = siblings.reduce((sum, task) => sum + task.timeShare / largest, 0);
+        const children = [];
+        let weighted = 0;
+        for (const task of siblings) {
+            if (task.status === "retired")
+                continue;
+            const weight = task.timeShare / largest;
+            const fraction = weight / total;
+            if (groups.has(task.id)) {
+                const group = measureGroup(task.id);
+                children.push({ task, ...group });
+                weighted += weight * group.progress;
+                for (const part of remainingParts)
+                    parts[part] += fraction * group.parts[part];
+                continue;
+            }
+            const progress = task.status === "done" ? 1 : task.done[0] / task.done[1];
+            const blocked = task.status === "blocked";
+            if (blocked)
+                blockers.push(task);
+            children.push({ task, children: [], status: task.status, progress, blocked });
+            weighted += weight * progress;
+            const remainder = task.status === "active" || task.status === "blocked" ? task.status : "pending";
+            parts[remainder] += fraction * (1 - progress);
+        }
+        const status = statusOrder.find(status => children.some(child => child.status === status)) ?? "pending";
+        // 未完成的分组即使四舍五入也要留出最后 0.01%
+        const progress = status === "done" ? 1 : Math.min(0.9999, weighted / total);
+        parts.done = progress;
+        const rest = parts.active + parts.pending + parts.blocked;
+        if (rest > 0) {
+            for (const part of remainingParts)
+                parts[part] = parts[part] / rest * (1 - progress);
+        }
+        if (rest === 0)
+            parts[status === "active" || status === "blocked" ? status : "pending"] = 1 - progress;
+        return { children, status, progress, parts, blocked: children.some(child => child.blocked) };
+    }
+    if (!groups.has(null))
+        return null;
+    return { ...measureGroup(null), blockers, latest };
+}
+const statusOrder = ["active", "blocked", "paused", "pending", "done"];
+const remainingParts = ["active", "pending", "blocked"];
     };
 
     return __load("index.js");

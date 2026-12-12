@@ -20,7 +20,9 @@ import {installComposerGlass} from "./chat/composer-glass/composer-glass"
 import {GLASS_ATTRIBUTE} from "./chat/composer-glass/composer-glass-styles"
 import {installContextMeterPie} from "./chat/context-meter/context-meter-pie"
 import {installFileMutationRow} from "./chat/file-mutation/file-mutation-row"
-import type {SlotsService} from "./chat/file-mutation/file-mutation-row"
+import type {NativeSlots} from "./chat/native-entry"
+import {installTeamToggle} from "./chat/team-toggle"
+import {installReportSection, type TimelineSidebar} from "./chat/timeline/report-section"
 import {installCallAppearFollow} from "./chat/follow/call-appeared"
 import {installFoldGlide} from "./chat/fold/fold-glide"
 import {createFoldWatch} from "./chat/fold/fold-observers"
@@ -37,6 +39,7 @@ import {
 import type {ChatUxSection, ConfigForm, LocaleLike} from "./settings/settings-scope"
 import {applyTranscriptViewDefault} from "./settings/transcript-default"
 import {ALL_CSS, STYLE_ID} from "./styles"
+import {installTimelineSection} from "./chat/timeline/timeline-section"
 
 /**
  * 必须的客户端服务：slots 承载插件管理页那个座位，configForms 提供这个插件的配置表单。
@@ -285,6 +288,10 @@ export function apply(ctx: ClientContext): void {
     // 与 order、更低的 priority 接管它（内置是默认的 0），换成恒取一位小数、按四档取色的那一枚；
     // 档位读的是 dsh 自己那份 ui-chat 表单，读者的「简洁」与「详细」照旧生效
     installCacheHitPill(services.slots, services.configForms)
+    installTimelineSection(services.slots, services.configForms, () => services.reflect.get("locale") as LocaleLike | undefined)
+    installReportSection(services.slots, () => services.reflect.get("sidebarRight") as TimelineSidebar | undefined,
+        () => (services.reflect.get("locale") as LocaleLike | undefined)?.getSnapshot().active ?? navigator.language)
+    installTeamToggle(services.slots)
 
     ctx.effect(
         () => {
@@ -352,7 +359,7 @@ interface ConfigFormsService {
 
 // 这一半通过 context 够到的那些平台服务
 interface ClientServices {
-    slots: SlotsService
+    slots: NativeSlots
     configForms: ConfigFormsService
     reflect: { get(name: string): unknown }
     // 等一组服务就绪再执行：服务变化时回调被卸下重来，dispose 收掉整条等待。
