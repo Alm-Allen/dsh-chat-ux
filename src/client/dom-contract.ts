@@ -118,6 +118,6 @@ export const DISCLOSURE_HEADER_SELECTOR = "[data-disclosure-header]"
 
 /**
  * dsh 把配色方案投影到 body 上的属性：在就是深色。
- * 纸的明暗与光标的颜色都按它分，宿主切主题时只动这一个属性（从无到有、从有到无）
+ * 光标的颜色按它分，宿主切主题时只动这一个属性（从无到有、从有到无）
  */
 export const DARK_THEME_ATTRIBUTE = "data-ds-dark-theme"

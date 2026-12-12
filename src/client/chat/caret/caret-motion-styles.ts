@@ -77,7 +77,7 @@ ${LAYER}[${CARET_VISIBLE_ATTRIBUTE}] {
   visibility: visible;
 }
 
-/* 深色配色：dsh 把配色方案投影在 body 上，纸感的明暗认的也是这一个属性。
+/* 深色配色：dsh 把配色方案投影在 body 上，深色那档认的也是这一个属性。
    选择器比上面那条多一段，赢的是它，切换主题时当场生效、不必重建那根 */
 body[${DARK_THEME_ATTRIBUTE}] ${LAYER} {
   ${CARET_COLOR_PROPERTY}: #ffffffe7;
@@ -95,4 +95,3 @@ body[${DARK_THEME_ATTRIBUTE}] ${LAYER} {
   }
 }
 `
-

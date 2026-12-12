@@ -26,14 +26,12 @@ import {installFoldGlide} from "./chat/fold/fold-glide"
 import {createFoldWatch} from "./chat/fold/fold-observers"
 import {installProcessFold} from "./chat/fold/process-fold"
 import {installReasoningFold} from "./chat/fold/reasoning-fold"
-import {installPaperLayer} from "./chat/paper/install"
-import type {PaperHandle, PaperSettingsInput} from "./chat/paper/install"
 import {installSendFlight} from "./chat/send-flight/send-flight"
 import {ChatUxConfigCard} from "./settings/settings-card"
 import {
     DEFAULT_ASK_NOTIFY, DEFAULT_AUTO_FOLD, DEFAULT_CARET_MOTION, DEFAULT_COMPOSER_GLASS,
     DEFAULT_CONTEXT_PIE, DEFAULT_DONE_NOTIFY, DEFAULT_FOLLOW_ON_APPEAR, DEFAULT_LIVE_DIFF,
-    DEFAULT_PAPER_FONT, DEFAULT_PAPER_ON, DEFAULT_SEND_FLIGHT,
+    DEFAULT_SEND_FLIGHT,
 } from "./settings/settings-scope"
 import type {ChatUxSection, ConfigForm, LocaleLike} from "./settings/settings-scope"
 import {applyTranscriptViewDefault} from "./settings/transcript-default"
@@ -60,7 +58,7 @@ export function apply(ctx: ClientContext): void {
         const style = document.createElement("style")
         style.id = STYLE_ID
         style.dataset.plugin = "dsh-chat-ux"
-        // 一张样式表承载浏览器这侧的全部内容：聊天区规则、配置卡片、文件变更行、折叠体入场、字体接管。
+        // 一张样式表承载浏览器这侧的全部内容：聊天区规则、配置卡片、文件变更行、折叠体入场。
         // 那几份 CSS 由 styles.ts 的 ALL_CSS 拼起来，这里不再逐个模块地认
         style.textContent = ALL_CSS
         document.head.appendChild(style)
@@ -84,13 +82,11 @@ export function apply(ctx: ClientContext): void {
         liveDiff: DEFAULT_LIVE_DIFF,
         followOn: DEFAULT_FOLLOW_ON_APPEAR,
         sendFlight: DEFAULT_SEND_FLIGHT,
-        paperOn: DEFAULT_PAPER_ON,
-        paperFont: DEFAULT_PAPER_FONT,
         notifyAsk: DEFAULT_ASK_NOTIFY,
         notifyDone: DEFAULT_DONE_NOTIFY,
     }
 
-    // 插入符动效与字体两项不是每一轮现读，而是常驻的 DOM 状态：配置一改就得重新落一次
+    // 插入符动效不是每一轮现读，而是常驻的 DOM 状态：配置一改就得重新落一次
     // （卡片上保存完不必刷新页面），插件卸下时也要把写过的东西撤干净。所以订阅由这里拿着，syncSettings 是唯一的入口
     const caret = installCaretMotion(() => settings.caret)
     // 上下文占用那个圆也归这一处：dsh 画的是环、也没有档位色。它不是座位（InputBar 直接渲染的那一个），
@@ -144,28 +140,6 @@ export function apply(ctx: ClientContext): void {
         glassDispose = installComposerGlass()
     }
 
-    // 纸：开着才装。装的是两片 canvas 加令牌，关掉时把它卸干净、令牌一并还原。
-    // 纸只有一张，纸色跟着 body 上的深浅色标记走，所以配置里只剩这一个开关：关掉就没有纸感，一处不剩
-    let paper: PaperHandle | null = null
-    const paperSettings = (): PaperSettingsInput => ({
-        on: settings.paperOn,
-        font: settings.paperFont,
-    })
-    const syncPaper = (): void => {
-        if (!settings.paperOn) {
-            paper?.dispose()
-            paper = null
-            document.documentElement.removeAttribute("data-dsh-chat-ux-paper")
-            return
-        }
-        // 已经装着的时候只重落参数：重画两片 canvas 会把纸纹整块重算一遍，改一个开关的代价不该这么大
-        if (paper !== null) {
-            paper.refresh()
-            return
-        }
-        paper = installPaperLayer(paperSettings)
-    }
-
     // 系统通知的两条通道：等读者动手（ask）与任务结束（done）。卡片上那一个三档控件同时写两个字段，
     // 所以两档一起读；各自关掉时只有自己那一块卸下。unfocused 与 always 两档都由模块现读，
     // 档位一变不必重新安装——换档之后的下一条请求才用得上新值
@@ -208,50 +182,8 @@ export function apply(ctx: ClientContext): void {
         if (followDispose !== null) return
         followDispose = installCallAppearFollow()
     }
-    // 2026-11-03 那一版把纸感默认值从开改成关。老读者的配置里存着 paperOn: true，改默认值盖不到它，
-    // 所以升级后的第一个客户端实例强关一次：把 paperOn 写成 false，再把这一版的日子写进 paperOffMigratedAt。
-    // 标记存在配置里、不存在 localStorage：桌面版每次启动的端口不一样，localStorage 按 origin 隔离，标记会跟着丢
-    const PAPER_OFF_MIGRATION_TAG = "2026-11-03"
-    const PAPER_OFF_MIGRATION_FIELD = "paperOffMigratedAt"
-    // 那次强关的进度。pending 与 running 期间纸感一律按关显示；标记写完转 done；
-    // 写不进去转 failed、之后照读者自己的配置走——一次失败不该让人永远开不了纸感
-    let paperOffMigration: "pending" | "running" | "done" | "failed" = "pending"
-    // 推进那次强关：配置还没到、或读者已经带着标记时都不动手；写入失败就把状态交给 failed
-    const pushPaperOffMigration = (value: ChatUxSection | undefined): void => {
-        if (paperOffMigration !== "pending" || value === undefined) return
-        if (value.paperOffMigratedAt === PAPER_OFF_MIGRATION_TAG) {
-            paperOffMigration = "done"
-            // 状态刚从 pending 翻过来，上面那次 syncSettings 是把它按关闭算的，这里再落一次
-            syncSettings()
-            return
-        }
-        const snapshot = scope.getSnapshot()
-        if (!snapshot.writable) return
-        // 读者从没在配置里显式开过纸感（默认值本来就是关）时不必强关、也不必留标记：
-        // 这样即使标记写不进去，也不会因为他每次启动都重跑一遍而反复关掉纸感
-        const user = snapshot.user
-        const userPaperOn = typeof user === "object" && user !== null ? (user as ChatUxSection).paperOn : undefined
-        if (userPaperOn !== true) {
-            paperOffMigration = "done"
-            syncSettings()
-            return
-        }
-        paperOffMigration = "running"
-        void (async () => {
-            // 两件事一次提交：settings 服务按 revision 做乐观锁，分开写会留下「关了纸、标记没落」的半截状态
-            const accepted = await scope.mutate([
-                {op: "set", path: ["paperOn"], value: false},
-                {op: "set", path: [PAPER_OFF_MIGRATION_FIELD], value: PAPER_OFF_MIGRATION_TAG},
-            ])
-            paperOffMigration = accepted ? "done" : "failed"
-            syncSettings()
-        })()
-    }
-
     const syncSettings = (): void => {
         const value = scope.getSnapshot().value
-        // 强关纸感还没落地时一律按关显示，免得纸先铺上来、写完标记再收回去
-        const paperOffPending = paperOffMigration === "pending" || paperOffMigration === "running"
         settings.autoFold = value?.autoFold ?? DEFAULT_AUTO_FOLD
         settings.caret = value?.caretMotion ?? DEFAULT_CARET_MOTION
         settings.pie = value?.contextPie ?? DEFAULT_CONTEXT_PIE
@@ -259,8 +191,6 @@ export function apply(ctx: ClientContext): void {
         settings.liveDiff = value?.liveDiff ?? DEFAULT_LIVE_DIFF
         settings.followOn = value?.followOnAppear ?? DEFAULT_FOLLOW_ON_APPEAR
         settings.sendFlight = value?.sendFlight ?? DEFAULT_SEND_FLIGHT
-        settings.paperOn = paperOffPending ? false : (value?.paperOn ?? DEFAULT_PAPER_ON)
-        settings.paperFont = value?.paperFont ?? DEFAULT_PAPER_FONT
         settings.notifyAsk = value?.notifyAsk ?? DEFAULT_ASK_NOTIFY
         settings.notifyDone = value?.notifyDone ?? DEFAULT_DONE_NOTIFY
         syncGlass()
@@ -269,28 +199,15 @@ export function apply(ctx: ClientContext): void {
         syncPie()
         syncAutoFold()
         syncFollow()
-        syncPaper()
     }
     syncSettings()
-    pushPaperOffMigration(scope.getSnapshot().value)
     ctx.effect(
         () => scope.subscribe(() => {
             syncSettings()
-            pushPaperOffMigration(scope.getSnapshot().value)
         }),
         "dsh-chat-ux: settings mirror",
     )
     ctx.effect(() => caret.dispose, "dsh-chat-ux: caret motion")
-    ctx.effect(
-        () => {
-            syncPaper()
-            return () => {
-                paper?.dispose()
-                paper = null
-            }
-        },
-        "dsh-chat-ux: paper",
-    )
     ctx.effect(
         () => {
             syncGlass()
@@ -409,11 +326,6 @@ interface ChatUxSettings {
     followOn: boolean
     // 发送气泡是否走形变（整张卡片收成气泡），改一次就得重落一次
     sendFlight: boolean
-    // 纸感总开关。它不只是画不画，还决定整页底色那几条令牌写不写。
-    // 关掉时纸感这一整块一起收：两片 canvas、令牌、侧栏那层纹理，一处不剩
-    paperOn: boolean
-    // 纸感要不要接管字族。挂在前一项底下：纸关掉时它不起作用
-    paperFont: boolean
     // 等读者动手时的系统通知档位。关掉时整块卸下，其余两档现读，改档位不必重装
     notifyAsk: AskNotifyMode
     // 任务结束时的系统通知档位。与上一条同一套三档，卡片上用同一个控件写
