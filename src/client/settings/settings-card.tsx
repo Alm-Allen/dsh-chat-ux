@@ -77,6 +77,7 @@ const ZH_COPY: Copy = {
     autoFoldLabel: "自动开合",
     autoFoldHint:
         "思考时思考行自己展开、思考结束就收起；工具调用开始时过程组自己打开、这一段跑完再收起。"
+        + "run_code 程序跑起来后，程序行自己展开，成功跑完再收起，出错或中断时保持展开。"
         + "你自己动手折叠过的，它不再打扰。",
     followLabel: "工具行跟随",
     followHint:
@@ -132,7 +133,9 @@ const EN_COPY: Copy = {
     autoFoldLabel: "Automatic folding",
     autoFoldHint:
         "A reasoning row opens while the model thinks and folds when thinking ends; a process group opens when a "
-        + "tool call starts and folds when that stretch ends. Anything you folded yourself is left alone.",
+        + "tool call starts and folds when that stretch ends; a run_code program row opens while the program runs "
+        + "and folds once it succeeds, staying open if it errors or is stopped. "
+        + "Anything you folded yourself is left alone.",
     followLabel: "Follow new rows",
     followHint:
         "When a tool call or a new reasoning row arrives, the scroll follows to the bottom so nothing lands "

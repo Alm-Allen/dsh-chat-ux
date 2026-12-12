@@ -11,7 +11,7 @@ import type {DoneNotifyMode} from "../chat/notify/done-notify"
 
 // 下面每个默认值在 host 侧 src/index.ts 里都有一份，改一处就要改另一处
 
-// 思考行与过程组自己开合，这是本插件的主要效果
+// 思考行、过程组与程序行自己开合，这是本插件的主要效果
 export const DEFAULT_AUTO_FOLD = true
 
 // 凡是会挪位置的地方都给过渡
@@ -44,7 +44,7 @@ export const DEFAULT_DONE_NOTIFY: DoneNotifyMode = "always"
 
 // host 解析出来的、本插件占用的那个配置条目
 export interface ChatUxSection {
-    // 思考行与过程组是否自己开合，关掉时两块都整块不装
+    // 思考行、过程组与程序行是否自己开合，关掉时三块都整块不装
     autoFold?: boolean
     // 插入符动效的档位
     caretMotion?: CaretMotionMode

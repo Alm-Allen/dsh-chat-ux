@@ -106,6 +106,15 @@ export const PROCESS_BODY_SELECTOR = "[data-step-process-body]"
 export const PROCESS_CONTENT_SELECTOR = "[data-step-process-content]"
 
 /**
+ * 一次 run_code 程序调用的根行。data-state 是程序阶段，开合控件在它内部的
+ * [data-disclosure-row][data-expandable] 上；cua_run_code 是另一条工具，不认它
+ */
+export const PROGRAM_CALL_SELECTOR = `[data-program-call="run_code"]`
+
+// 程序调用已经跑完、停稳的阶段值
+export const PROGRAM_DONE_STATE = "ok"
+
+/**
  * DisclosureRow 的被点那一行。展开体不在它身上，而在外层 header 的兄弟位置上，见下面那条
  */
 export const DISCLOSURE_ROW_SELECTOR = "[data-disclosure-row]"

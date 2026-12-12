@@ -15,6 +15,7 @@ import {
     MOTION_ROW_SELECTOR,
     PROCESS_BODY_SELECTOR,
     PROCESS_GROUP_SELECTOR,
+    PROGRAM_CALL_SELECTOR,
     THINK_ROW_SELECTOR,
 } from "../../dom-contract"
 import {ensureFollowTail, FOLLOW_LOOK_TOTAL_MS} from "../follow/follow-tail"
@@ -103,12 +104,17 @@ interface FoldIntent {
 // 高度动画排到哪一刻为止，这一段时间里滚动位置归动画管
 let foldBusyUntil = 0
 
+// 展开意图从点击到 React 把展开体挂上来之间也算折叠忙，自动队列不该在这时点下一行
+let pendingIntentUntil = 0
+
 /**
- * 高度动画正在跑，位置在这一段里归动画管：这中间要是有人把滚动位置拽到底，正被拉着的高度会跟着动，看起来是抖
+ * 折叠系统正忙：高度动画在跑，或一次展开意图还在等 React 把展开体挂上来。
+ * 位置在这一段里归动画管：这中间要是有人把滚动位置拽到底，正被拉着的高度会跟着动，看起来是抖
  * 2026-10-18 起 follow/call-appeared.ts 在补位之前会问它一句
  */
 export function isFoldGlideBusy(): boolean {
-    return performance.now() < foldBusyUntil
+    const now = performance.now()
+    return now < pendingIntentUntil || now < foldBusyUntil
 }
 
 // 排一段「位置归动画管」的时间
@@ -116,7 +122,7 @@ const markFoldBusy = (): void => {
     foldBusyUntil = performance.now() + ROLL_MS + FOLD_BUSY_GRACE_MS
 }
 
-// 装上折叠时推开下方内容的高度动画，只有读者点击引起的变化会补；返回值是卸载函数
+// 装上折叠时推开下方内容的高度动画，读者点击与程序行串行派发的自动点击都会补；返回值是卸载函数
 export function installFoldGlide(): () => void {
     if (typeof document === "undefined" || document.body === null) return () => {
     }
@@ -406,6 +412,7 @@ export function installFoldGlide(): () => void {
     const applyPendingOpen = (): void => {
         const pendingIntent = intent
         intent = null
+        pendingIntentUntil = 0
         if (pendingIntent === null) return
         const watch = pendingIntent.watch
         // 这一条路上没有动画，收尾就是把监听撤掉
@@ -436,10 +443,15 @@ export function installFoldGlide(): () => void {
         if (replaying) return
         const target = event.target
         if (!(target instanceof Element)) return
-        // 本插件自己的自动开合派发的也是真正的 click，走的正是这条捕获路径。思考行要和读者的点击一样起动画：
-        // 它自己展开、自己收起时若走瞬时切换，读者看到的是内容啪地出现和消失，而工具行那种只由读者点击的行一直是有动画的
-        // 过程组不在此列：它一次扫描可能切换好几个组，而收起动画是全局互斥的，同时来的第二次点击会被吞掉
-        if (isProgrammaticToggle() && target.closest(THINK_ROW_SELECTOR) === null) return
+        // 本插件自己的自动开合派发的也是真正的 click，走的正是这条捕获路径。思考行与程序行要和读者的点击一样起动画：
+        // 它们自己展开、自己收起时若走瞬时切换，读者看到的是内容啪地出现和消失，而工具行那种只由读者点击的行一直是有动画的。
+        // 程序行由 program-fold 串行排队，一次只点一个；过程组不在此列：它一次扫描可能切换好几个组，
+        // 而收起动画是全局互斥的，同时来的第二次点击会被吞掉
+        if (
+            isProgrammaticToggle()
+            && target.closest(THINK_ROW_SELECTOR) === null
+            && target.closest(PROGRAM_CALL_SELECTOR) === null
+        ) return
         // 只接管聊天区。整页都在用 aria-expanded：模型选择器、设置页的下拉框、侧栏的行、任务面板，
         // 接管它们只会把菜单压扁、把一次点击推迟两百毫秒
         if (target.closest<HTMLElement>(CHAT_FLOW_SELECTOR) === null) return
@@ -454,6 +466,7 @@ export function installFoldGlide(): () => void {
         // 上一轮展开方向的等待作废，它挂着的意图监听要跟着撤掉
         intent?.watch.stop()
         intent = null
+        pendingIntentUntil = 0
         // 开合控件：DisclosureRow 的行，或别的带 aria-expanded 的按钮（过程组头等）
         const control = target.closest<HTMLElement>(DISCLOSURE_ROW_SELECTOR)
             ?? target.closest<HTMLElement>(TOGGLE_SELECTOR)
@@ -476,6 +489,7 @@ export function installFoldGlide(): () => void {
                 watch: watchFold(controlAtBottom(control)),
                 takenAt: Date.now(),
             }
+            pendingIntentUntil = performance.now() + INTENT_TTL_MS
             return
         }
         if (reduceMotion()) return
@@ -509,5 +523,7 @@ export function installFoldGlide(): () => void {
         document.removeEventListener("click", onClick, true)
         observer.disconnect()
         intent?.watch.stop()
+        pendingIntentUntil = 0
+        foldBusyUntil = 0
     }
 }

@@ -4,7 +4,7 @@
  * DSH 通过 exports["./client"] 加载这个模块，产物由 tsc -p tsconfig.client.json 加上
  * scripts/wrap-client.cjs 生成，后者把 CommonJS 产物包成客户端模块加载器要求的那个单文件 bundle。
  *
- * 读者看得见的一切都归这一半：聊天区样式表、思考行与过程组的自动开合、折叠过渡、插入符位移过渡、
+ * 读者看得见的一切都归这一半：聊天区样式表、思考行、过程组与程序行的自动开合、折叠过渡、插入符位移过渡、
  * 输入框玻璃、轨迹视图里收掉输入区、工作步骤展示的默认档位，以及插件管理页的配置卡片。
  * 它还读 dsh-chat-ux 这一行的共享 config form，这一页上改的值就是这样到达效果里的，不用刷新
  */
@@ -25,6 +25,7 @@ import {installCallAppearFollow} from "./chat/follow/call-appeared"
 import {installFoldGlide} from "./chat/fold/fold-glide"
 import {createFoldWatch} from "./chat/fold/fold-observers"
 import {installProcessFold} from "./chat/fold/process-fold"
+import {installProgramFold} from "./chat/fold/program-fold"
 import {installReasoningFold} from "./chat/fold/reasoning-fold"
 import {installSendFlight} from "./chat/send-flight/send-flight"
 import {ChatUxConfigCard} from "./settings/settings-card"
@@ -102,7 +103,7 @@ export function apply(ctx: ClientContext): void {
         if (pieDispose !== null) return
         pieDispose = installContextMeterPie()
     }
-    // 自动开合是装了才有的两块（思考行、过程组）：开关关掉时两块都卸下，页面上一次都不动手。
+    // 自动开合是装了才有的三块（思考行、过程组、程序行）：开关关掉时三块都卸下，页面上一次都不动手。
     // 设置一改就得重新落，所以那一次的卸载函数由这里拿着，syncSettings 是唯一的入口
     let autoFoldDispose: (() => void) | null = null
     const syncAutoFold = (): void => {
@@ -114,15 +115,18 @@ export function apply(ctx: ClientContext): void {
         if (autoFoldDispose !== null) return
         const reasoning = installReasoningFold()
         const process = installProcessFold(defersCollapse)
-        // 两块共用同一个观察者：哪一行、哪一组被碰到由它一处认出来，再分给两块各自的收敛
-        const unwatch = createFoldWatch((rows, groups) => {
+        const program = installProgramFold()
+        // 三块共用同一个观察者：哪一行、哪一组、哪个程序行被碰到由它一处认出来，再分给三块各自的收敛
+        const unwatch = createFoldWatch((rows, groups, programs) => {
             reasoning.sync(rows)
             process.sync(groups)
+            program.sync(programs)
         })
         autoFoldDispose = () => {
             unwatch()
             reasoning.dispose()
             process.dispose()
+            program.dispose()
         }
     }
     // 输入框玻璃：属性在，样式表里那一整块才命中，量卡片位置的那个观察者也只有这时候才装。
@@ -237,10 +241,11 @@ export function apply(ctx: ClientContext): void {
     // 是照着「标准」与「简洁」两档做的，所以网页端在读者没自己选过时补一次「标准」；读者选过之后一次都不再动手
     ctx.effect(() => applyTranscriptViewDefault(services.configForms), "dsh-chat-ux: work details default")
 
-    // 思考行与过程组归同一个开关：dsh 把每一行思考行都发成收起的，也没有为它暴露任何设置；
-    // 简洁与标准两档下，运行中的过程组体初始也是收起的。两处都在过程还在跑时开着、这一段结束再收回去
+    // 思考行、过程组与程序行归同一个开关：dsh 把每一行思考行都发成收起的，也没有为它暴露任何设置；
+    // 简洁与标准两档下，运行中的过程组体初始也是收起的；程序行初始同样是收起的。
+    // 三处都在过程还在跑时开着、这一段结束再收回去
     // （模块里写明了按阶段让开，读者自己动过手的不被覆盖）。装与卸都在 syncAutoFold 里。
-    // 两块共用 fold-observers 的那一个观察者：同一批变化只遍历一次、只排一帧
+    // 三块共用 fold-observers 的那一个观察者：同一批变化只遍历一次、只排一帧
     ctx.effect(() => {
         syncAutoFold()
         return () => {
@@ -311,7 +316,7 @@ export function apply(ctx: ClientContext): void {
 
 // 这一半读到的配置，镜像在一份可变对象里：文件变更行由自己的模块现读，其余几项都由 syncSettings 重落
 interface ChatUxSettings {
-    // 思考行与过程组是否自己开合，改一次就得重落一次
+    // 思考行、过程组与程序行是否自己开合，改一次就得重落一次
     autoFold: boolean
     // 插入符动效的档位
     caret: CaretMotionMode

@@ -57,6 +57,7 @@ const call_appeared_1 = require("./chat/follow/call-appeared");
 const fold_glide_1 = require("./chat/fold/fold-glide");
 const fold_observers_1 = require("./chat/fold/fold-observers");
 const process_fold_1 = require("./chat/fold/process-fold");
+const program_fold_1 = require("./chat/fold/program-fold");
 const reasoning_fold_1 = require("./chat/fold/reasoning-fold");
 const send_flight_1 = require("./chat/send-flight/send-flight");
 const settings_card_1 = require("./settings/settings-card");
@@ -124,7 +125,7 @@ function apply(ctx) {
             return;
         pieDispose = (0, context_meter_pie_1.installContextMeterPie)();
     };
-    // 自动开合是装了才有的两块（思考行、过程组）：开关关掉时两块都卸下，页面上一次都不动手。
+    // 自动开合是装了才有的三块（思考行、过程组、程序行）：开关关掉时三块都卸下，页面上一次都不动手。
     // 设置一改就得重新落，所以那一次的卸载函数由这里拿着，syncSettings 是唯一的入口
     let autoFoldDispose = null;
     const syncAutoFold = () => {
@@ -137,15 +138,18 @@ function apply(ctx) {
             return;
         const reasoning = (0, reasoning_fold_1.installReasoningFold)();
         const process = (0, process_fold_1.installProcessFold)(defersCollapse);
-        // 两块共用同一个观察者：哪一行、哪一组被碰到由它一处认出来，再分给两块各自的收敛
-        const unwatch = (0, fold_observers_1.createFoldWatch)((rows, groups) => {
+        const program = (0, program_fold_1.installProgramFold)();
+        // 三块共用同一个观察者：哪一行、哪一组、哪个程序行被碰到由它一处认出来，再分给三块各自的收敛
+        const unwatch = (0, fold_observers_1.createFoldWatch)((rows, groups, programs) => {
             reasoning.sync(rows);
             process.sync(groups);
+            program.sync(programs);
         });
         autoFoldDispose = () => {
             unwatch();
             reasoning.dispose();
             process.dispose();
+            program.dispose();
         };
     };
     // 输入框玻璃：属性在，样式表里那一整块才命中，量卡片位置的那个观察者也只有这时候才装。
@@ -249,10 +253,11 @@ function apply(ctx) {
     // dsh 自己按客户端给「工作步骤展示」的默认值：桌面端「标准」、网页端「详细」。这个插件的过程组行为
     // 是照着「标准」与「简洁」两档做的，所以网页端在读者没自己选过时补一次「标准」；读者选过之后一次都不再动手
     ctx.effect(() => (0, transcript_default_1.applyTranscriptViewDefault)(services.configForms), "dsh-chat-ux: work details default");
-    // 思考行与过程组归同一个开关：dsh 把每一行思考行都发成收起的，也没有为它暴露任何设置；
-    // 简洁与标准两档下，运行中的过程组体初始也是收起的。两处都在过程还在跑时开着、这一段结束再收回去
+    // 思考行、过程组与程序行归同一个开关：dsh 把每一行思考行都发成收起的，也没有为它暴露任何设置；
+    // 简洁与标准两档下，运行中的过程组体初始也是收起的；程序行初始同样是收起的。
+    // 三处都在过程还在跑时开着、这一段结束再收回去
     // （模块里写明了按阶段让开，读者自己动过手的不被覆盖）。装与卸都在 syncAutoFold 里。
-    // 两块共用 fold-observers 的那一个观察者：同一批变化只遍历一次、只排一帧
+    // 三块共用 fold-observers 的那一个观察者：同一批变化只遍历一次、只排一帧
     ctx.effect(() => {
         syncAutoFold();
         return () => {
@@ -879,7 +884,7 @@ function surfaceOf(element) {
  * 所以本插件只认这些属性。一个契约被两个以上的模块读到就放到这里，散在各处各写一份，改一处就会漏一处
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DARK_THEME_ATTRIBUTE = exports.DISCLOSURE_HEADER_SELECTOR = exports.DISCLOSURE_ROW_SELECTOR = exports.PROCESS_CONTENT_SELECTOR = exports.PROCESS_BODY_SELECTOR = exports.MOTION_ATTRIBUTE = exports.MOTION_ROW_SELECTOR = exports.PROCESS_EXPANDED_MODE_ATTRIBUTE = exports.PROCESS_GROUP_SELECTOR = exports.SCROLL_KEYS = exports.COMPOSER_DOCK_SELECTOR = exports.COMPOSER_TEXTAREA_SELECTOR = exports.SUBMISSION_ECHO_SELECTOR = exports.COMPOSER_CARD_SELECTOR = exports.COMPOSER_INPUT_SELECTOR = exports.COMPOSER_SELECTOR = exports.FOLLOW_THRESHOLD_PX = exports.FOLLOWING_TAIL_SELECTOR = exports.FOLLOWING_TAIL_ATTRIBUTE = exports.CONVERSATION_SCROLL_SELECTOR = exports.SHIMMER_ATTRIBUTE = exports.SHIMMER_SELECTOR = exports.RUNNING_STATE = exports.CALL_ROW_SELECTOR = exports.THINK_ROW_SELECTOR = exports.CHAT_FLOW_SELECTOR = void 0;
+exports.DARK_THEME_ATTRIBUTE = exports.DISCLOSURE_HEADER_SELECTOR = exports.DISCLOSURE_ROW_SELECTOR = exports.PROGRAM_DONE_STATE = exports.PROGRAM_CALL_SELECTOR = exports.PROCESS_CONTENT_SELECTOR = exports.PROCESS_BODY_SELECTOR = exports.MOTION_ATTRIBUTE = exports.MOTION_ROW_SELECTOR = exports.PROCESS_EXPANDED_MODE_ATTRIBUTE = exports.PROCESS_GROUP_SELECTOR = exports.SCROLL_KEYS = exports.COMPOSER_DOCK_SELECTOR = exports.COMPOSER_TEXTAREA_SELECTOR = exports.SUBMISSION_ECHO_SELECTOR = exports.COMPOSER_CARD_SELECTOR = exports.COMPOSER_INPUT_SELECTOR = exports.COMPOSER_SELECTOR = exports.FOLLOW_THRESHOLD_PX = exports.FOLLOWING_TAIL_SELECTOR = exports.FOLLOWING_TAIL_ATTRIBUTE = exports.CONVERSATION_SCROLL_SELECTOR = exports.SHIMMER_ATTRIBUTE = exports.SHIMMER_SELECTOR = exports.RUNNING_STATE = exports.CALL_ROW_SELECTOR = exports.THINK_ROW_SELECTOR = exports.CHAT_FLOW_SELECTOR = void 0;
 // 聊天列
 exports.CHAT_FLOW_SELECTOR = "[data-chat-flow]";
 // 每一行思考行；它的阶段看 data-state
@@ -957,6 +962,13 @@ exports.MOTION_ATTRIBUTE = "data-chat-motion";
 exports.PROCESS_BODY_SELECTOR = "[data-step-process-body]";
 // 过程组体里的内容层；组体滚的就是它
 exports.PROCESS_CONTENT_SELECTOR = "[data-step-process-content]";
+/**
+ * 一次 run_code 程序调用的根行。data-state 是程序阶段，开合控件在它内部的
+ * [data-disclosure-row][data-expandable] 上；cua_run_code 是另一条工具，不认它
+ */
+exports.PROGRAM_CALL_SELECTOR = `[data-program-call="run_code"]`;
+// 程序调用已经跑完、停稳的阶段值
+exports.PROGRAM_DONE_STATE = "ok";
 /**
  * DisclosureRow 的被点那一行。展开体不在它身上，而在外层 header 的兄弟位置上，见下面那条
  */
@@ -1894,7 +1906,7 @@ const hitReelMirror = createSettingMirror(settings_scope_1.DEFAULT_HIT_REEL, sec
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DEFAULT_DONE_NOTIFY = exports.DEFAULT_ASK_NOTIFY = exports.DEFAULT_SEND_FLIGHT = exports.DEFAULT_FOLLOW_ON_APPEAR = exports.DEFAULT_LIVE_DIFF = exports.DEFAULT_COMPOSER_GLASS = exports.DEFAULT_CONTEXT_PIE = exports.DEFAULT_HIT_REEL = exports.DEFAULT_CARET_MOTION = exports.DEFAULT_AUTO_FOLD = void 0;
 // 下面每个默认值在 host 侧 src/index.ts 里都有一份，改一处就要改另一处
-// 思考行与过程组自己开合，这是本插件的主要效果
+// 思考行、过程组与程序行自己开合，这是本插件的主要效果
 exports.DEFAULT_AUTO_FOLD = true;
 // 凡是会挪位置的地方都给过渡
 exports.DEFAULT_CARET_MOTION = "typing";
@@ -4348,18 +4360,22 @@ const FRAME_GAP_LIMIT_MS = 25;
 const NOMINAL_FRAME_MS = 16.7;
 // 高度动画排到哪一刻为止，这一段时间里滚动位置归动画管
 let foldBusyUntil = 0;
+// 展开意图从点击到 React 把展开体挂上来之间也算折叠忙，自动队列不该在这时点下一行
+let pendingIntentUntil = 0;
 /**
- * 高度动画正在跑，位置在这一段里归动画管：这中间要是有人把滚动位置拽到底，正被拉着的高度会跟着动，看起来是抖
+ * 折叠系统正忙：高度动画在跑，或一次展开意图还在等 React 把展开体挂上来。
+ * 位置在这一段里归动画管：这中间要是有人把滚动位置拽到底，正被拉着的高度会跟着动，看起来是抖
  * 2026-10-18 起 follow/call-appeared.ts 在补位之前会问它一句
  */
 function isFoldGlideBusy() {
-    return performance.now() < foldBusyUntil;
+    const now = performance.now();
+    return now < pendingIntentUntil || now < foldBusyUntil;
 }
 // 排一段「位置归动画管」的时间
 const markFoldBusy = () => {
     foldBusyUntil = performance.now() + ROLL_MS + FOLD_BUSY_GRACE_MS;
 };
-// 装上折叠时推开下方内容的高度动画，只有读者点击引起的变化会补；返回值是卸载函数
+// 装上折叠时推开下方内容的高度动画，读者点击与程序行串行派发的自动点击都会补；返回值是卸载函数
 function installFoldGlide() {
     if (typeof document === "undefined" || document.body === null)
         return () => {
@@ -4639,6 +4655,7 @@ function installFoldGlide() {
     const applyPendingOpen = () => {
         const pendingIntent = intent;
         intent = null;
+        pendingIntentUntil = 0;
         if (pendingIntent === null)
             return;
         const watch = pendingIntent.watch;
@@ -4671,10 +4688,13 @@ function installFoldGlide() {
         const target = event.target;
         if (!(target instanceof Element))
             return;
-        // 本插件自己的自动开合派发的也是真正的 click，走的正是这条捕获路径。思考行要和读者的点击一样起动画：
-        // 它自己展开、自己收起时若走瞬时切换，读者看到的是内容啪地出现和消失，而工具行那种只由读者点击的行一直是有动画的
-        // 过程组不在此列：它一次扫描可能切换好几个组，而收起动画是全局互斥的，同时来的第二次点击会被吞掉
-        if ((0, programmatic_toggle_1.isProgrammaticToggle)() && target.closest(dom_contract_1.THINK_ROW_SELECTOR) === null)
+        // 本插件自己的自动开合派发的也是真正的 click，走的正是这条捕获路径。思考行与程序行要和读者的点击一样起动画：
+        // 它们自己展开、自己收起时若走瞬时切换，读者看到的是内容啪地出现和消失，而工具行那种只由读者点击的行一直是有动画的。
+        // 程序行由 program-fold 串行排队，一次只点一个；过程组不在此列：它一次扫描可能切换好几个组，
+        // 而收起动画是全局互斥的，同时来的第二次点击会被吞掉
+        if ((0, programmatic_toggle_1.isProgrammaticToggle)()
+            && target.closest(dom_contract_1.THINK_ROW_SELECTOR) === null
+            && target.closest(dom_contract_1.PROGRAM_CALL_SELECTOR) === null)
             return;
         // 只接管聊天区。整页都在用 aria-expanded：模型选择器、设置页的下拉框、侧栏的行、任务面板，
         // 接管它们只会把菜单压扁、把一次点击推迟两百毫秒
@@ -4692,6 +4712,7 @@ function installFoldGlide() {
         // 上一轮展开方向的等待作废，它挂着的意图监听要跟着撤掉
         intent?.watch.stop();
         intent = null;
+        pendingIntentUntil = 0;
         // 开合控件：DisclosureRow 的行，或别的带 aria-expanded 的按钮（过程组头等）
         const control = target.closest(dom_contract_1.DISCLOSURE_ROW_SELECTOR)
             ?? target.closest(TOGGLE_SELECTOR);
@@ -4717,6 +4738,7 @@ function installFoldGlide() {
                 watch: watchFold(controlAtBottom(control)),
                 takenAt: Date.now(),
             };
+            pendingIntentUntil = performance.now() + INTENT_TTL_MS;
             return;
         }
         if (reduceMotion())
@@ -4749,6 +4771,8 @@ function installFoldGlide() {
         document.removeEventListener("click", onClick, true);
         observer.disconnect();
         intent?.watch.stop();
+        pendingIntentUntil = 0;
+        foldBusyUntil = 0;
     };
 }
     };
@@ -4903,12 +4927,12 @@ exports.FOLLOW_PROBE_CSS = `
     __registry["chat/fold/fold-observers.js"] = function (module, exports, require) {
 "use strict";
 /**
- * 「自动开合」那两块的观察者：思考行与过程组共用同一份。
+ * 「自动开合」那三块的观察者：思考行、过程组与程序行共用同一份。
  *
- * 两处原先各开一个观察整篇文档的 observer，同一批变化被遍历两遍、各排一帧。合成一处之后，
- * 一条 record 只跑一次 closest 就同时认出「这是哪一行」与「这是哪个组」，排帧也只有一个。
+ * 三块共用这一份，一条 record 只跑一次 closest 就同时认出「这是哪一行」「这是哪个组」与
+ * 「这是哪个程序行」，同一批变化只遍历一次、只排一帧。
  *
- * 这里不替两块判断该不该动手，只回答「这一批变化碰到了谁」。认元素从 record 里拿引用、不回头查文档：
+ * 这里不替三块判断该不该动手，只回答「这一批变化碰到了谁」。认元素从 record 里拿引用、不回头查文档：
  * closest 只是几层祖先的事，querySelectorAll 要遍历整篇文档，同样的活差着一个量级
  */
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -4921,15 +4945,16 @@ const dom_contract_1 = require("../../dom-contract");
  */
 exports.LIVE_DETAIL_ATTRIBUTE = "data-chat-ux-live-detail";
 /**
- * 装上两块共用的观察者。sync 每帧最多跑一次，拿到的是这一批变化碰到的行与组
+ * 装上三块共用的观察者。sync 每帧最多跑一次，拿到的是这一批变化碰到的行、组与程序行
  *
- * @param sync - 把给到的这些行与组各自拉到当前阶段该有的样子
+ * @param sync - 把给到的这些行、组与程序行各自拉到当前阶段该有的样子
  * @returns 卸载函数
  */
 function createFoldWatch(sync) {
-    // 这一批变化碰到的行与组
+    // 这一批变化碰到的行、组与程序行
     const touchedRows = new Set();
     const touchedGroups = new Set();
+    const touchedPrograms = new Set();
     // 这一帧里文字变过、但组头还没挂上替代标签的组。每帧清空：下一帧的第一次变化照样算数
     const labelPendingGroups = new Set();
     // 是否已经排了一次收敛
@@ -4939,17 +4964,19 @@ function createFoldWatch(sync) {
     const observer = new MutationObserver((records) => {
         const knownRowCount = touchedRows.size;
         const knownGroupCount = touchedGroups.size;
+        const knownProgramCount = touchedPrograms.size;
         for (const record of records) {
-            // 本插件自己写上去的标记不算数：它们一变，两块的结论一分都不变
+            // 本插件自己写上去的标记不算数：它们一变，三块的结论一分都不变
             const attributeName = record.attributeName;
             if (attributeName !== null && attributeName.startsWith(OWN_ATTRIBUTE_PREFIX))
                 continue;
-            // 变化落在哪个节点上，就顺着它往上找一次，行与组一次问出来
+            // 变化落在哪个节点上，就顺着它往上找一次，行、组与程序行一次问出来
             const target = record.target;
             const changedElement = target instanceof Element ? target : target.parentElement;
             const anchor = changedElement?.closest(ANCHOR_SELECTOR) ?? null;
             const row = anchor !== null && anchor.matches(dom_contract_1.THINK_ROW_SELECTOR) ? anchor : null;
             const group = anchor !== null && anchor.matches(dom_contract_1.PROCESS_GROUP_SELECTOR) ? anchor : null;
+            const program = anchor !== null && anchor.matches(dom_contract_1.PROGRAM_CALL_SELECTOR) ? anchor : null;
             // 组头里的实时细节随流式逐字变，而 React 更新文本走的是 nodeValue，也就是 characterData。
             // 它只有一个用处：细节从空变成非空，而那一刻组根上还没有替代标签。标记写上之后，替不替文本
             // 由组体开不开决定，再变也不改结论；思考行的阶段看的是 data-state，与它里面正出的字无关。
@@ -4971,6 +4998,8 @@ function createFoldWatch(sync) {
                 touchedRows.add(row);
             if (group !== null)
                 touchedGroups.add(group);
+            if (program !== null)
+                touchedPrograms.add(program);
             for (const node of record.addedNodes) {
                 if (!(node instanceof HTMLElement))
                     continue;
@@ -4978,19 +5007,24 @@ function createFoldWatch(sync) {
                     touchedGroups.add(node);
                 if (node.matches(dom_contract_1.THINK_ROW_SELECTOR))
                     touchedRows.add(node);
-                // 新挂上来的子树里可能连着行或组：组头是晚于组根挂上来的（dsh 先是 data 未到、渲染空），
+                if (node.matches(dom_contract_1.PROGRAM_CALL_SELECTOR))
+                    touchedPrograms.add(node);
+                // 新挂上来的子树里可能连着行、组或程序行：组头是晚于组根挂上来的（dsh 先是 data 未到、渲染空），
                 // 所以非锚点的节点也要往下看一眼
                 for (const found of node.querySelectorAll(ANCHOR_SELECTOR)) {
-                    // 锚点选择器只有这两支，不是组就是行
                     if (found.matches(dom_contract_1.PROCESS_GROUP_SELECTOR))
                         touchedGroups.add(found);
-                    else
+                    else if (found.matches(dom_contract_1.THINK_ROW_SELECTOR))
                         touchedRows.add(found);
+                    else
+                        touchedPrograms.add(found);
                 }
             }
         }
-        // 跟这两块无关的变化（侧栏、插件管理页、组里的工具行出字……）不值得排一帧
-        if (touchedRows.size === knownRowCount && touchedGroups.size === knownGroupCount)
+        // 跟这三块无关的变化（侧栏、插件管理页、组里的工具行出字……）不值得排一帧
+        if (touchedRows.size === knownRowCount
+            && touchedGroups.size === knownGroupCount
+            && touchedPrograms.size === knownProgramCount)
             return;
         if (syncQueued)
             return;
@@ -5001,17 +5035,19 @@ function createFoldWatch(sync) {
                 return;
             const rows = [...touchedRows];
             const groups = [...touchedGroups];
+            const programs = [...touchedPrograms];
             touchedRows.clear();
             touchedGroups.clear();
+            touchedPrograms.clear();
             labelPendingGroups.clear();
-            sync(rows, groups);
+            sync(rows, groups, programs);
         });
     });
     observer.observe(document.body ?? document.documentElement, {
         subtree: true,
         childList: true,
         attributes: true,
-        // 只盯会改变某一行或某个组阶段的那几个属性名
+        // 只盯会改变某一行、某个组或某个程序行阶段的那几个属性名
         attributeFilter: WATCHED_ATTRIBUTES,
         characterData: true,
     });
@@ -5020,20 +5056,24 @@ function createFoldWatch(sync) {
         observer.disconnect();
         touchedRows.clear();
         touchedGroups.clear();
+        touchedPrograms.clear();
         labelPendingGroups.clear();
     };
 }
-// 认行与认组一次问出来：两块的锚点在同一条祖先链上，分两次 closest 就是两趟
-const ANCHOR_SELECTOR = `${dom_contract_1.THINK_ROW_SELECTOR}, ${dom_contract_1.PROCESS_GROUP_SELECTOR}`;
+// 认行、认组与认程序行一次问出来：三块的锚点在同一条祖先链上，分三次 closest 就是三趟
+const ANCHOR_SELECTOR = `${dom_contract_1.THINK_ROW_SELECTOR}, ${dom_contract_1.PROCESS_GROUP_SELECTOR}, ${dom_contract_1.PROGRAM_CALL_SELECTOR}`;
 // 本插件自己写在页面上的属性。它们在 attributeFilter 之外、本来就不会产生 record，这条判据只是兜底
 const OWN_ATTRIBUTE_PREFIX = "data-chat-ux-";
 /**
- * 这两块认得的那几个属性名。dsh 的折叠动效在官方批量折叠期间会往行上写 data-chat-motion，
+ * 这三块认得的那几个属性名。dsh 的折叠动效在官方批量折叠期间会往行上写 data-chat-motion，
  * 那时这一行的开合归它管，摘掉之后还要再扫一遍，所以它也在这个范围里
  */
 const WATCHED_ATTRIBUTES = [
     "data-state",
     "data-expanded",
+    // 程序行的开合看 aria-expanded：从「完全展开」切回标准或详细档、或 turn reset 让 useDisclosure 复位时，
+    // data-state 不动，只有这个属性会变。自动点击与读者点击分别由 attemptedPhaseMap、touchedPhaseMap 兜底
+    "aria-expanded",
     dom_contract_1.SHIMMER_ATTRIBUTE,
     // 组头那个控件上的活动名。它一变，组头的标签就整段换掉，而 React 换文本可能是替换整个文本节点，
     // 那条路不会走 characterData，也就绕过了下面那条「逐字变化只扫一次」的收敛
@@ -5219,6 +5259,175 @@ function installProcessFold(deferCollapse) {
     return {
         sync: syncGroups,
         dispose: () => {
+            document.removeEventListener("click", rememberReaderTouched, true);
+            document.removeEventListener("keydown", rememberReaderTouched, true);
+        },
+    };
+}
+    };
+
+    __registry["chat/fold/program-fold.js"] = function (module, exports, require) {
+"use strict";
+/**
+ * run_code 程序行在程序跑起来时自动展开，跑完再收回去。准备阶段没有开合控件，等程序离开准备态
+ * 之后才有；「完全展开」档没有可点的控件，也跳过
+ *
+ * 认的都是语义属性：根行的 data-program-call 与 data-state，开合控件是它内部的
+ * [data-disclosure-row][data-expandable]，开合状态看 aria-expanded
+ *
+ * 读者碰过的程序行按阶段让开；程序跑完时只收这一行本次真的跑过的，历史里本来就开着的不动
+ *
+ * 自动点击走 fold-glide 的高度动画；多个程序行只排队，一行点完等它空闲再点下一行
+ *
+ * 哪一行变了由 fold-observers 一处盯着，与思考行、过程组共用同一个观察者；这一份只负责把这些行拉回该有的样子
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.installProgramFold = installProgramFold;
+const dom_contract_1 = require("../../dom-contract");
+const fold_glide_1 = require("./fold-glide");
+const programmatic_toggle_1 = require("./programmatic-toggle");
+// 程序行的开合控件；只有非准备态且可折叠时才有
+const TOGGLE_SELECTOR = "[data-disclosure-row][data-expandable]";
+// 等 fold-glide 空闲的轮询间隔：它一次只接一个 intent 或一段高度动画，二十毫秒足够细
+const DRAIN_POLL_MS = 20;
+/**
+ * 给整页安装程序行的自动展开与收起。sync 只把给到的这些行排进队列，由 drain 一次一行
+ * 交给 fold-glide；dispose 撤掉队列与这一块的读者意图监听
+ */
+function installProgramFold() {
+    // 读者最后一次碰某个程序行时，这一行处在哪个阶段
+    const touchedPhaseMap = new WeakMap();
+    // 某个程序行最后一次被尝试切换时处在哪个阶段，所以没引起变化的点击不会被反复重试。
+    // 到达目标状态时会清掉，useDisclosure 被 reset 之后同一阶段仍能再展开
+    const attemptedPhaseMap = new WeakMap();
+    // 这一行本次跑过 running；只有这样的行跑完后才自动收起
+    const seenRunning = new WeakSet();
+    // 等 fold-glide 空闲再逐行处理的程序行；同一个行重复进来只留一份
+    const queuedPrograms = new Set();
+    // 排上的下一轮 drain
+    let drainTimer = null;
+    let disposed = false;
+    function scheduleDrain(delay) {
+        if (disposed || drainTimer !== null)
+            return;
+        drainTimer = window.setTimeout(() => {
+            drainTimer = null;
+            drain();
+        }, delay);
+    }
+    // 一次只点一行：点击后 fold-glide 要么在等 React 挂展开体，要么在跑高度动画，
+    // 等它空闲再处理下一行，避免第二个点击取消第一个 intent 或被 shutting 吞掉
+    function drain() {
+        if (disposed)
+            return;
+        if ((0, fold_glide_1.isFoldGlideBusy)()) {
+            scheduleDrain(DRAIN_POLL_MS);
+            return;
+        }
+        while (!disposed && !(0, fold_glide_1.isFoldGlideBusy)()) {
+            const next = queuedPrograms.values().next();
+            if (next.done)
+                return;
+            const program = next.value;
+            queuedPrograms.delete(program);
+            // 收集与点击之间隔了队列，这中间行可能已经被摘掉
+            if (!program.isConnected)
+                continue;
+            // 等待期间阶段、读者的意图或开合状态都可能变了，点之前重新读一遍
+            const phase = program.getAttribute("data-state") ?? "";
+            if (phase === dom_contract_1.RUNNING_STATE)
+                seenRunning.add(program);
+            // 准备态、出错与中断都不动；这里只认跑起来与跑完两种
+            if (phase !== dom_contract_1.RUNNING_STATE && phase !== dom_contract_1.PROGRAM_DONE_STATE) {
+                attemptedPhaseMap.delete(program);
+                continue;
+            }
+            // 这个阶段里读者已经决定过这一行的开合，别碰它
+            if (touchedPhaseMap.get(program) === phase)
+                continue;
+            const control = program.querySelector(TOGGLE_SELECTOR);
+            if (!(control instanceof HTMLElement))
+                continue;
+            const expanded = control.getAttribute("aria-expanded");
+            const shouldOpen = phase === dom_contract_1.RUNNING_STATE && expanded === "false";
+            const shouldClose = phase === dom_contract_1.PROGRAM_DONE_STATE && expanded === "true" && seenRunning.has(program);
+            // 已经达到目标状态，就把上一次尝试的记号清掉：之后 useDisclosure 被 reset、
+            // 或从「完全展开」档切回来时，同一 running 阶段还要能再自动打开
+            if (!shouldOpen && !shouldClose) {
+                attemptedPhaseMap.delete(program);
+                continue;
+            }
+            // 一次没引起变化的点击，下一次也不会引起变化
+            if (attemptedPhaseMap.get(program) === phase)
+                continue;
+            attemptedPhaseMap.set(program, phase);
+            // 程序行的开合控件是整行那个 div，通常不会拿到焦点；仍按过程组头的处理方式保底，
+            // 免得 dsh 的 focus() 把读者手里的焦点带走。滚动交给 fold-glide 的 handBackFollow
+            const previousFocus = document.activeElement;
+            // 这一次点击是本模块派的，读者意图那一侧不该把它当成读者的动作
+            (0, programmatic_toggle_1.beginProgrammaticToggle)();
+            try {
+                control.click();
+            }
+            finally {
+                (0, programmatic_toggle_1.endProgrammaticToggle)();
+            }
+            if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+                previousFocus.focus({ preventScroll: true });
+            }
+            if (document.activeElement === control)
+                control.blur();
+            // 点击之后 intent 或高度动画才刚起，等 isFoldGlideBusy 落回 false 再处理下一行
+            scheduleDrain(DRAIN_POLL_MS);
+            return;
+        }
+        if (!disposed)
+            scheduleDrain(DRAIN_POLL_MS);
+    }
+    // 把给到的这些程序行排进队列；真正的点击由 drain 一行一行做
+    const syncPrograms = (programs) => {
+        for (const program of programs) {
+            if (!program.isConnected)
+                continue;
+            const phase = program.getAttribute("data-state") ?? "";
+            if (phase === dom_contract_1.RUNNING_STATE)
+                seenRunning.add(program);
+            if (phase !== dom_contract_1.RUNNING_STATE && phase !== dom_contract_1.PROGRAM_DONE_STATE)
+                continue;
+            // 这个阶段里读者已经决定过这一行的开合，别碰它
+            if (touchedPhaseMap.get(program) === phase)
+                continue;
+            queuedPrograms.add(program);
+        }
+        if (queuedPrograms.size > 0)
+            scheduleDrain(0);
+    };
+    // 记住是读者、而不是本模块刚刚决定了程序行的开合
+    const rememberReaderTouched = (event) => {
+        if ((0, programmatic_toggle_1.isProgrammaticToggle)())
+            return;
+        const target = event.target;
+        if (!(target instanceof Element))
+            return;
+        // 一次点击可能落在嵌套的程序行里：外层同样算读者动过，不能等外层跑完再把它收起来
+        let program = target.closest(dom_contract_1.PROGRAM_CALL_SELECTOR);
+        while (program !== null) {
+            touchedPhaseMap.set(program, program.getAttribute("data-state") ?? "");
+            program = program.parentElement?.closest(dom_contract_1.PROGRAM_CALL_SELECTOR) ?? null;
+        }
+    };
+    document.addEventListener("click", rememberReaderTouched, true);
+    document.addEventListener("keydown", rememberReaderTouched, true);
+    // 装好之后先全量收敛一遍：页面里躺着的那些程序行也要归位
+    syncPrograms(document.querySelectorAll(dom_contract_1.PROGRAM_CALL_SELECTOR));
+    return {
+        sync: syncPrograms,
+        dispose: () => {
+            disposed = true;
+            if (drainTimer !== null)
+                window.clearTimeout(drainTimer);
+            drainTimer = null;
+            queuedPrograms.clear();
             document.removeEventListener("click", rememberReaderTouched, true);
             document.removeEventListener("keydown", rememberReaderTouched, true);
         },
@@ -7175,6 +7384,7 @@ const ZH_COPY = {
     summary: () => "光标动效、读数、输入框玻璃与发送气泡都在这里调。",
     autoFoldLabel: "自动开合",
     autoFoldHint: "思考时思考行自己展开、思考结束就收起；工具调用开始时过程组自己打开、这一段跑完再收起。"
+        + "run_code 程序跑起来后，程序行自己展开，成功跑完再收起，出错或中断时保持展开。"
         + "你自己动手折叠过的，它不再打扰。",
     followLabel: "工具行跟随",
     followHint: "工具调用和新出现的思考行一到，滚动条就自己跟到底，新内容不会落到看不见的地方。"
@@ -7218,7 +7428,9 @@ const EN_COPY = {
     summary: () => "The caret motion, the readouts, the composer glass and the send bubble are all adjustable here.",
     autoFoldLabel: "Automatic folding",
     autoFoldHint: "A reasoning row opens while the model thinks and folds when thinking ends; a process group opens when a "
-        + "tool call starts and folds when that stretch ends. Anything you folded yourself is left alone.",
+        + "tool call starts and folds when that stretch ends; a run_code program row opens while the program runs "
+        + "and folds once it succeeds, staying open if it errors or is stopped. "
+        + "Anything you folded yourself is left alone.",
     followLabel: "Follow new rows",
     followHint: "When a tool call or a new reasoning row arrives, the scroll follows to the bottom so nothing lands "
         + "out of sight. While you scroll up yourself it keeps still, and picks up again once you are back at "
