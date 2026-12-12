@@ -45,6 +45,9 @@ window.__ModuleLoader__.load({
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.inject = void 0;
 exports.apply = apply;
+const token_fade_1 = require("./chat/token/token-fade");
+const token_speed_1 = require("./chat/token/token-speed");
+const react_1 = require("react");
 const caret_motion_1 = require("./chat/caret/caret-motion");
 const ask_notify_1 = require("./chat/notify/ask-notify");
 const done_notify_1 = require("./chat/notify/done-notify");
@@ -53,6 +56,7 @@ const composer_glass_1 = require("./chat/composer-glass/composer-glass");
 const composer_glass_styles_1 = require("./chat/composer-glass/composer-glass-styles");
 const context_meter_pie_1 = require("./chat/context-meter/context-meter-pie");
 const file_mutation_row_1 = require("./chat/file-mutation/file-mutation-row");
+const program_count_reel_1 = require("./chat/program-count/program-count-reel");
 const team_toggle_1 = require("./chat/team-toggle");
 const report_section_1 = require("./chat/timeline/report-section");
 const call_appeared_1 = require("./chat/follow/call-appeared");
@@ -92,6 +96,9 @@ function apply(ctx) {
         document.head.appendChild(style);
         return () => style.remove();
     }, "dsh-chat-ux: chat-area stylesheet");
+    // 程序行的 ×N 不是座位，dsh 只把它写成标题行里的一段文本。这里给它补颜色，
+    // 并把视觉数字交给 DigitReel；不跟自动开合开关走，关掉开合也照旧生效
+    ctx.effect(() => (0, program_count_reel_1.installProgramCountReel)(), "dsh-chat-ux: program count reel");
     // 这一份镜像在每一轮效果里现读，所以插件管理页上改完不必重新安装任何东西，也不会丢掉正在跑的定时器。
     // 平台把原来的 settings scope 换成了按 Host 条目 id 取的共享表单。
     // 这个值仍叫 scope：插件管理页给这个座位的 owner props 里已经有一个 form，注入面再用同名就会撞上去
@@ -202,19 +209,50 @@ function apply(ctx) {
         else
             startDoneNotify();
     };
-    let followDispose = null;
+    let followHandle = null;
     const syncFollow = () => {
         if (!settings.followOn) {
-            followDispose?.();
-            followDispose = null;
+            followHandle?.dispose();
+            followHandle = null;
             return;
         }
-        if (followDispose !== null)
+        if (followHandle !== null)
             return;
-        followDispose = (0, call_appeared_1.installCallAppearFollow)();
+        followHandle = (0, call_appeared_1.installCallAppearFollow)();
     };
+    let tokenFadeDispose = null;
+    let fadeEnabled = false;
+    let fastSession = false;
+    const syncTokenFade = () => {
+        if (fadeEnabled && !fastSession) {
+            tokenFadeDispose ??= (0, token_fade_1.installTokenFade)();
+        }
+        else {
+            tokenFadeDispose?.();
+            tokenFadeDispose = null;
+        }
+    };
+    // 只订阅输入区所在会话的统计，不在逐字追加时读取 DOM 或计算速度
+    services.slots.inject("conversation.composer.dock", () => services.slots.register({
+        name: "conversation.composer.dock", id: "chat-ux-token-speed", order: 2, locale: "chat",
+    }, function TokenSpeed({ useProjection }) {
+        const fast = (0, token_speed_1.exceedsFadeSpeed)(useProjection("sessionStats"));
+        (0, react_1.useLayoutEffect)(() => {
+            if (!fast)
+                return;
+            fastSession = true;
+            syncTokenFade();
+            return () => {
+                fastSession = false;
+                syncTokenFade();
+            };
+        }, [fast]);
+        return null;
+    }));
     const syncSettings = () => {
         const value = scope.getSnapshot().value;
+        fadeEnabled = value?.tokenFade ?? settings_scope_1.DEFAULT_TOKEN_FADE;
+        syncTokenFade();
         settings.autoFold = value?.autoFold ?? settings_scope_1.DEFAULT_AUTO_FOLD;
         settings.caret = value?.caretMotion ?? settings_scope_1.DEFAULT_CARET_MOTION;
         settings.pie = value?.contextPie ?? settings_scope_1.DEFAULT_CONTEXT_PIE;
@@ -235,6 +273,10 @@ function apply(ctx) {
     ctx.effect(() => scope.subscribe(() => {
         syncSettings();
     }), "dsh-chat-ux: settings mirror");
+    ctx.effect(() => () => {
+        fadeEnabled = false;
+        syncTokenFade();
+    }, "dsh-chat-ux: token fade");
     ctx.effect(() => caret.dispose, "dsh-chat-ux: caret motion");
     ctx.effect(() => {
         syncGlass();
@@ -272,14 +314,19 @@ function apply(ctx) {
     ctx.effect(() => {
         syncFollow();
         return () => {
-            followDispose?.();
-            followDispose = null;
+            followHandle?.dispose();
+            followHandle = null;
         };
     }, "dsh-chat-ux: follow on appear");
     // 折叠时下方内容直接瞬移，读者看不出推开这件事。展开体自己是卸掉的，CSS 没有可过渡的旧值，
     // 所以这一处从 DOM 之外接管：动真实高度，让布局逐帧长出来、逐帧收回去，收起方向靠拦下那次点击
     // 把展开体留在展开态，压到终点再放行。只认点击，流式追加与自动开合都不受影响
-    ctx.effect(() => (0, fold_glide_1.installFoldGlide)(), "dsh-chat-ux: fold glide");
+    ctx.effect(() => (0, fold_glide_1.installFoldGlide)(control => {
+        if (followHandle === null)
+            return false;
+        followHandle.afterFold(control);
+        return true;
+    }), "dsh-chat-ux: fold glide");
     // 发送气泡的形变：读者按下发送以后，整张输入卡片（连工具栏与草稿）收成落点那条气泡。开关关掉时
     // 连起点都不量
     ctx.effect(() => (0, send_flight_1.installSendFlight)(() => settings.sendFlight), "dsh-chat-ux: send flight");
@@ -324,6 +371,535 @@ const PACKAGE_NAME = "@alm-allen/dsh-chat-ux";
 const SETTINGS_NAMESPACE = "dsh-chat-ux";
     };
 
+    __registry["chat/token/token-fade.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.installTokenFade = installTokenFade;
+const scheduler_1 = require("../motion/scheduler");
+const token_segments_1 = require("./token-segments");
+const token_observer_1 = require("./token-observer");
+/** React 保持原文和节点所有权，动画只改变最近新增区间的颜色 */
+function installTokenFade() {
+    if (typeof Highlight === "undefined" || typeof StaticRange === "undefined"
+        || !CSS.highlights || typeof Intl.Segmenter === "undefined")
+        return () => { };
+    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+    let stopFade = null;
+    const syncVisibility = () => {
+        stopFade?.();
+        stopFade = document.hidden || reducedMotion.matches ? null : startFade();
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    reducedMotion.addEventListener("change", syncVisibility);
+    return () => {
+        document.removeEventListener("visibilitychange", syncVisibility);
+        reducedMotion.removeEventListener("change", syncVisibility);
+        stopFade?.();
+    };
+}
+// 每个字从最淡到最终颜色的时长，以及分档数
+const FADE_DURATION_MS = 168;
+const FADE_STEP_COUNT = 24;
+// 每个档位读这个变量，调用方负责把它设成所在元素的正文色
+const TOKEN_COLOR_VARIABLE = "--chat-ux-token-color";
+const highlightNameList = Array.from({ length: FADE_STEP_COUNT }, (_, index) => "chat-ux-token-" + index);
+const highlightStyleList = highlightNameList.map((name, index) => "[data-streaming] ::highlight(" + name + ") {color: color-mix(in srgb, var("
+    + TOKEN_COLOR_VARIABLE + ", currentColor) " + (20 + 80 * index / FADE_STEP_COUNT) + "%, transparent)}").join("\n");
+function startFade() {
+    const motionScope = scheduler_1.motion.createScope("token-fade", "decoration");
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    const styleSheet = document.createElement("style");
+    styleSheet.textContent = highlightStyleList;
+    document.head.append(styleSheet);
+    const coloredParentSet = new Set();
+    const paintedHighlightNameSet = new Set();
+    let activeCharacterList = [];
+    const paint = ({ time, busy, overloaded }) => {
+        const usedParentSet = new Set();
+        const rangeByHighlightNameMap = new Map();
+        let pendingRange = null;
+        if (overloaded)
+            activeCharacterList = [];
+        let keptCharacterCount = 0;
+        for (let i = 0; i < activeCharacterList.length; i++) {
+            const character = activeCharacterList[i];
+            if (character === undefined || time >= character.born + FADE_DURATION_MS)
+                continue;
+            const { node, start } = character;
+            const parent = node.parentElement;
+            if (!parent?.isConnected || node.length < character.end)
+                continue;
+            if (!usedParentSet.has(parent)) {
+                if (parent.closest("div[data-streaming]") === null)
+                    continue;
+                if (parent.closest('[data-variant="think"]:not([data-state="running"])') !== null)
+                    continue;
+                usedParentSet.add(parent);
+            }
+            activeCharacterList[keptCharacterCount++] = character;
+            let step = Math.max(0, Math.floor((time - character.born) * FADE_STEP_COUNT / FADE_DURATION_MS));
+            if (busy)
+                step -= step % 2;
+            // 繁忙时按两档合并，同一个字只能越来越亮
+            character.step = Math.max(character.step, step);
+            const highlightName = highlightNameList[character.step];
+            if (highlightName === undefined)
+                continue;
+            let rangeBucketList = rangeByHighlightNameMap.get(highlightName);
+            if (rangeBucketList === undefined) {
+                rangeBucketList = [];
+                rangeByHighlightNameMap.set(highlightName, rangeBucketList);
+            }
+            // 同节点相邻的同色字符只构造一次 StaticRange
+            if (pendingRange !== null && pendingRange.rangeBucketList === rangeBucketList && pendingRange.range.endContainer === node && pendingRange.range.endOffset === start) {
+                pendingRange.range.endOffset = character.end;
+                continue;
+            }
+            if (pendingRange !== null)
+                pendingRange.rangeBucketList.push(new StaticRange(pendingRange.range));
+            pendingRange = { rangeBucketList, range: { startContainer: node, startOffset: start, endContainer: node, endOffset: character.end } };
+        }
+        if (pendingRange !== null)
+            pendingRange.rangeBucketList.push(new StaticRange(pendingRange.range));
+        activeCharacterList.length = keptCharacterCount;
+        for (const parent of coloredParentSet) {
+            if (usedParentSet.has(parent))
+                continue;
+            parent.style.removeProperty(TOKEN_COLOR_VARIABLE);
+            coloredParentSet.delete(parent);
+        }
+        for (const highlightName of paintedHighlightNameSet) {
+            if (rangeByHighlightNameMap.has(highlightName))
+                continue;
+            CSS.highlights.delete(highlightName);
+            paintedHighlightNameSet.delete(highlightName);
+        }
+        for (const [highlightName, rangeBucketList] of rangeByHighlightNameMap) {
+            CSS.highlights.set(highlightName, new Highlight(...rangeBucketList));
+            paintedHighlightNameSet.add(highlightName);
+        }
+        if (activeCharacterList.length > 0)
+            motionScope.schedule(paint);
+    };
+    const unwatch = (0, token_observer_1.observeTokenText)((stream, node, start) => {
+        if (scheduler_1.motion.overloaded())
+            return;
+        const parent = node.parentElement;
+        const initialHighlightName = highlightNameList[0];
+        if (parent === null || initialHighlightName === undefined)
+            return;
+        const activeCount = activeCharacterList.length;
+        (0, token_segments_1.appendCharacters)(activeCharacterList, stream, node, start, performance.now(), segmenter);
+        if (activeCharacterList.length === activeCount)
+            return;
+        // React 可能在本帧的 rAF 中提交文字。新增部分必须在首次绘制前上色，
+        // 否则会先以原色显示一帧。后续渐变仍由共享队列推进
+        if (!coloredParentSet.has(parent)) {
+            const color = getComputedStyle(parent).color;
+            parent.style.setProperty(TOKEN_COLOR_VARIABLE, color);
+            coloredParentSet.add(parent);
+        }
+        const range = new StaticRange({
+            startContainer: node, startOffset: start, endContainer: node, endOffset: node.length,
+        });
+        const highlight = CSS.highlights.get(initialHighlightName);
+        if (highlight === undefined)
+            CSS.highlights.set(initialHighlightName, new Highlight(range));
+        else
+            highlight.add(range);
+        paintedHighlightNameSet.add(initialHighlightName);
+        motionScope.schedule(paint);
+    }, node => {
+        activeCharacterList = activeCharacterList.filter(character => character.node !== node);
+    });
+    return () => {
+        unwatch();
+        motionScope.dispose();
+        for (const highlightName of paintedHighlightNameSet)
+            CSS.highlights.delete(highlightName);
+        for (const parent of coloredParentSet)
+            parent.style.removeProperty(TOKEN_COLOR_VARIABLE);
+        styleSheet.remove();
+    };
+}
+    };
+
+    __registry["chat/motion/scheduler.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.motion = void 0;
+exports.createMotionScheduler = createMotionScheduler;
+/** 同一页面共用一条帧队列。只安排 JS 工作，原生动画仍由浏览器推进 */
+exports.motion = createMotionScheduler();
+function createMotionScheduler() {
+    const pendingJobSet = new Set();
+    let frameHandle = null;
+    let previousFrameTime = null;
+    let slowFrameCount = 0;
+    let recoverAtTime = 0;
+    const flushFrame = (time) => {
+        frameHandle = null;
+        const gap = previousFrameTime === null ? 0 : time - previousFrameTime;
+        previousFrameTime = time;
+        // 窗口恢复和单次长帧不触发降级，空闲时也不为采样单独排帧
+        slowFrameCount = gap > SLOW_FRAME_MS && gap < STALL_FRAME_MS ? slowFrameCount + 1 : 0;
+        if (slowFrameCount >= SLOW_FRAME_COUNT)
+            recoverAtTime = time + RECOVER_MS;
+        const jobList = [...pendingJobSet].sort((a, b) => a.scheduleOrder - b.scheduleOrder);
+        const motionFrame = {
+            time,
+            busy: slowFrameCount >= BUSY_FRAME_COUNT || jobList.some(job => job.priority === "interaction"),
+            overloaded: time < recoverAtTime,
+        };
+        for (const job of jobList) {
+            if (!pendingJobSet.delete(job))
+                continue;
+            job.jobByRunMap.delete(job.run);
+            try {
+                job.run(motionFrame);
+            }
+            catch (error) {
+                console.error("[chat-ux] 动效执行失败", job.scopeName, error);
+            }
+        }
+        if (pendingJobSet.size === 0) {
+            previousFrameTime = null;
+            slowFrameCount = 0;
+        }
+    };
+    function createScope(scopeName, priority) {
+        const jobByRunMap = new Map();
+        let disposed = false;
+        // 同一回调只登记一次。执行中再次登记的任务留到下一帧
+        const schedule = (run, phase = "mutate") => {
+            if (disposed || jobByRunMap.has(run))
+                return;
+            const scheduleOrder = phaseList.indexOf(phase) * priorityList.length + priorityList.indexOf(priority);
+            const job = { scopeName, priority, scheduleOrder, run, jobByRunMap };
+            jobByRunMap.set(run, job);
+            pendingJobSet.add(job);
+            if (frameHandle === null)
+                frameHandle = requestAnimationFrame(flushFrame);
+        };
+        const dispose = () => {
+            disposed = true;
+            for (const job of jobByRunMap.values())
+                pendingJobSet.delete(job);
+            jobByRunMap.clear();
+            if (pendingJobSet.size !== 0 || frameHandle === null)
+                return;
+            cancelAnimationFrame(frameHandle);
+            frameHandle = null;
+            previousFrameTime = null;
+            slowFrameCount = 0;
+        };
+        return { schedule, dispose };
+    }
+    // CSS 动画只在新数字进场时读取压力状态，不为它们单独排帧
+    const overloaded = () => performance.now() < recoverAtTime;
+    return { createScope, overloaded };
+}
+// 连续多少个慢帧开始降级，以及降级后保持多久
+const SLOW_FRAME_MS = 32;
+const STALL_FRAME_MS = 500;
+const SLOW_FRAME_COUNT = 3;
+const RECOVER_MS = 400;
+// 两个慢帧或有一个交互任务时，本帧已经算繁忙
+const BUSY_FRAME_COUNT = 2;
+const phaseList = ["measure", "update", "mutate"];
+const priorityList = ["interaction", "layout", "decoration"];
+    };
+
+    __registry["chat/token/token-segments.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.appendCharacters = appendCharacters;
+/** Range 使用 UTF-16 偏移，错开时间按可见字符计算，避免拆开组合字符 */
+function appendCharacters(activeCharacterList, stream, node, start, now, segmenter) {
+    const text = node.data.slice(start);
+    if (!text.trim() || activeCharacterList.length + text.length > MAX_ACTIVE_CHARACTER_COUNT)
+        return;
+    const firstActiveIndex = activeCharacterList.length;
+    let nextBornAt = now;
+    for (let i = firstActiveIndex - 1; i >= 0; i--) {
+        const previous = activeCharacterList[i];
+        if (previous?.stream !== stream)
+            continue;
+        nextBornAt = Math.max(now, previous.born + SPACING_MS);
+        break;
+    }
+    for (const { index, segment } of segmenter.segment(text)) {
+        const offset = start + index;
+        activeCharacterList.push({ stream, node, start: offset, end: offset + segment.length, born: nextBornAt, step: 0 });
+        nextBornAt += SPACING_MS;
+    }
+    // 高速连续到达时只压缩还没开始的时间间隔，不推迟已经亮起来的字
+    if (nextBornAt - SPACING_MS <= now + MAX_DELAY_MS)
+        return;
+    const waitingCharacterList = activeCharacterList.filter(character => character.stream === stream && character.born > now);
+    const interval = MAX_DELAY_MS / waitingCharacterList.length;
+    for (const [index, character] of waitingCharacterList.entries()) {
+        character.born = Math.min(character.born, now + interval * (index + 1));
+    }
+}
+// 普通分片相邻字符错开一档以上，密集输出时限制末字的起亮延迟
+const SPACING_MS = 8;
+const MAX_DELAY_MS = 112;
+const MAX_ACTIVE_CHARACTER_COUNT = 512;
+    };
+
+    __registry["chat/token/token-observer.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.observeTokenText = observeTokenText;
+const dom_contract_1 = require("../../dom-contract");
+/** 已经挂好的文字是基线。只有流式容器内部的增量才交给淡入 */
+function observeTokenText(append, invalidate) {
+    const observerByRootMap = new Map();
+    const watchStream = (root) => {
+        if (observerByRootMap.has(root) || !root.isConnected || !root.matches(STREAM_SELECTOR)
+            || root.closest(dom_contract_1.CHAT_FLOW_SELECTOR) === null)
+            return;
+        const streamObserver = new MutationObserver(records => {
+            if (document.hidden || !root.isConnected || !root.matches(STREAM_SELECTOR))
+                return;
+            const startOffsetByNodeMap = new Map();
+            const rebuiltNodeList = [];
+            let remainingTextCount = MAX_ADDED_TEXT_COUNT;
+            for (const record of records) {
+                if (startOffsetByNodeMap.size >= MAX_OFFSET_COUNT)
+                    return;
+                const target = record.target;
+                if (record.type === "characterData" && target instanceof Text) {
+                    // 同一批里 React 可能多次写 nodeValue，保留第一次写之前的边界
+                    if (startOffsetByNodeMap.has(target))
+                        continue;
+                    const before = record.oldValue ?? "";
+                    if (target.length > before.length && target.length - before.length <= MAX_APPENDED_TEXT_LENGTH && target.data.startsWith(before)) {
+                        startOffsetByNodeMap.set(target, before.length);
+                    }
+                    else {
+                        invalidate(target);
+                        if (target.parentNode !== null)
+                            rebuiltNodeList.push(target.parentNode);
+                    }
+                    continue;
+                }
+                if (record.removedNodes.length > 0) {
+                    rebuiltNodeList.push(target);
+                    continue;
+                }
+                // 展开思考会重新挂整块 Markdown，此时不回放已经生成的文字
+                for (const added of record.addedNodes) {
+                    if (added instanceof Text) {
+                        if (--remainingTextCount < 0)
+                            return;
+                        startOffsetByNodeMap.set(added, 0);
+                        continue;
+                    }
+                    if (!(added instanceof HTMLElement) || added.matches(EXCLUDED_SELECTOR))
+                        continue;
+                    if (added.matches("[data-markdown-variant], [data-variant], [data-disclosure-header]"))
+                        continue;
+                    if (added.tagName === "DIV" && added.closest(dom_contract_1.THINK_ROW_SELECTOR) !== null)
+                        continue;
+                    const walker = document.createTreeWalker(added, NodeFilter.SHOW_TEXT);
+                    for (let child = walker.nextNode(); child !== null; child = walker.nextNode()) {
+                        if (--remainingTextCount < 0)
+                            return;
+                        if (child instanceof Text)
+                            startOffsetByNodeMap.set(child, 0);
+                    }
+                }
+            }
+            for (const [node, start] of startOffsetByNodeMap) {
+                const parent = node.parentElement;
+                if (parent === null || !node.isConnected || node.length <= start || node.length - start > MAX_APPENDED_TEXT_LENGTH)
+                    continue;
+                if (parent.closest("p, li, h1, h2, h3, h4, h5, h6") === null || parent.closest(EXCLUDED_SELECTOR) !== null)
+                    continue;
+                const thinking = parent.closest(dom_contract_1.THINK_ROW_SELECTOR);
+                if (thinking !== null && (!thinking.matches('[data-state="running"][data-expanded]')
+                    || parent.closest('[data-markdown-variant="compact"]') === null))
+                    continue;
+                if (parent.closest("[data-streaming]") !== root)
+                    continue;
+                if (rebuiltNodeList.some(block => block.contains(node)))
+                    continue;
+                append(root, node, start);
+            }
+        });
+        streamObserver.observe(root, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
+        observerByRootMap.set(root, streamObserver);
+    };
+    const discoverStreams = (element) => {
+        if (element.matches(STREAM_SELECTOR))
+            watchStream(element);
+        for (const root of element.querySelectorAll(STREAM_SELECTOR))
+            watchStream(root);
+    };
+    discoverStreams(document.body);
+    const discoveryObserver = new MutationObserver(records => {
+        for (const [root, streamObserver] of observerByRootMap) {
+            if (root.isConnected && root.matches(STREAM_SELECTOR))
+                continue;
+            streamObserver.disconnect();
+            observerByRootMap.delete(root);
+        }
+        for (const record of records) {
+            if (record.type === "attributes" && record.target instanceof Element)
+                watchStream(record.target);
+            for (const added of record.addedNodes) {
+                if (added instanceof HTMLElement)
+                    discoverStreams(added);
+            }
+        }
+    });
+    discoveryObserver.observe(document.body, { subtree: true, childList: true, attributeFilter: ["data-streaming"] });
+    return () => {
+        discoveryObserver.disconnect();
+        for (const streamObserver of observerByRootMap.values())
+            streamObserver.disconnect();
+        observerByRootMap.clear();
+    };
+}
+// DSH 的收起摘要也带 data-streaming，但用的是 span
+const STREAM_SELECTOR = "div[data-streaming]";
+const EXCLUDED_SELECTOR = [
+    dom_contract_1.CALL_ROW_SELECTOR, "[data-turn-process-hidden]",
+    "pre", "code", "kbd", "samp", "table", "math", "svg", "button", "textarea", "script", "style",
+    "[hidden]", '[aria-hidden="true"]', "[data-shimmer]", "[data-disclosure-header]", "[data-program-call]",
+    "[data-footnotes]", "[data-turn-process-inline]", "[role=math]", "[data-chat-motion]",
+].join(", ");
+const MAX_OFFSET_COUNT = 64;
+const MAX_ADDED_TEXT_COUNT = 64;
+const MAX_APPENDED_TEXT_LENGTH = 256;
+    };
+
+    __registry["dom-contract.js"] = function (module, exports, require) {
+"use strict";
+/**
+ * dsh 聊天区的 DOM 契约。
+ *
+ * 这里全是 dsh 自己发出的语义属性。它的 class 名每次都带构建期 hash，认了就等着随 dsh 发版而坏，
+ * 所以本插件只认这些属性。一个契约被两个以上的模块读到就放到这里，散在各处各写一份，改一处就会漏一处
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.DARK_THEME_ATTRIBUTE = exports.DISCLOSURE_HEADER_SELECTOR = exports.DISCLOSURE_ROW_SELECTOR = exports.PROGRAM_DONE_STATE = exports.PROGRAM_CALL_SELECTOR = exports.PROCESS_CONTENT_SELECTOR = exports.PROCESS_BODY_SELECTOR = exports.MOTION_ATTRIBUTE = exports.MOTION_ROW_SELECTOR = exports.PROCESS_EXPANDED_MODE_ATTRIBUTE = exports.PROCESS_GROUP_SELECTOR = exports.SCROLL_KEYS = exports.COMPOSER_DOCK_SELECTOR = exports.COMPOSER_TEXTAREA_SELECTOR = exports.SUBMISSION_ECHO_SELECTOR = exports.COMPOSER_CARD_SELECTOR = exports.COMPOSER_INPUT_SELECTOR = exports.COMPOSER_SELECTOR = exports.FOLLOW_THRESHOLD_PX = exports.FOLLOWING_TAIL_SELECTOR = exports.FOLLOWING_TAIL_ATTRIBUTE = exports.CONVERSATION_SCROLL_SELECTOR = exports.SHIMMER_ATTRIBUTE = exports.SHIMMER_SELECTOR = exports.RUNNING_STATE = exports.CALL_ROW_SELECTOR = exports.THINK_ROW_SELECTOR = exports.CHAT_FLOW_SELECTOR = void 0;
+// 聊天列
+exports.CHAT_FLOW_SELECTOR = "[data-chat-flow]";
+// 每一行思考行；它的阶段看 data-state
+exports.THINK_ROW_SELECTOR = `[data-variant="think"]`;
+/**
+ * 每一次工具调用的包装层：根调用与 run_code 里派发出去的子调用都带它，卡片三个阶段复用同一个节点。
+ * 它与思考行是结构时刻的两个锚点，它们第一次渲染时 dsh 的跟随最容易掉队
+ */
+exports.CALL_ROW_SELECTOR = "[data-chat-call-id]";
+// 模型还在思考、过程还在跑时的阶段值
+exports.RUNNING_STATE = "running";
+/**
+ * TextShimmer 正在扫光的元素：它在，就说明这一段内容还在动。
+ * 2026-09 起这个属性叫 data-shimmer，2026-10-17 起不再认旧名 data-text-shimmer
+ */
+exports.SHIMMER_SELECTOR = "[data-shimmer]";
+// 同一个契约的属性名形式，喂 attributeFilter 用
+exports.SHIMMER_ATTRIBUTE = "data-shimmer";
+// 聊天列的滚动容器。dsh 的跟随逻辑挂在它身上，程序化焦点不该把它带动
+exports.CONVERSATION_SCROLL_SELECTOR = "[data-conversation-scroll]";
+/**
+ * 跟随开着时 dsh 挂在聊天框架上的语义属性；它没了，就说明跟随已经被关掉。
+ * 属性名与选择器两种形式各有人用：前者喂 attributeFilter，后者查页面，两个都写在这里
+ */
+exports.FOLLOWING_TAIL_ATTRIBUTE = "data-chat-following-tail";
+// 同一个契约的选择器形式
+exports.FOLLOWING_TAIL_SELECTOR = "[" + exports.FOLLOWING_TAIL_ATTRIBUTE + "]";
+/**
+ * 读者离底部多近才算贴着底部，取 dsh 自己的 FOLLOW_THRESHOLD + 1。
+ * 那条线以内，dsh 把内容增长当成跟着尾巴走：尺寸一变就瞬时滚到底
+ */
+exports.FOLLOW_THRESHOLD_PX = 25;
+// 输入区。落在它里面的指针与按键是读者在打字，不是在接管滚动
+exports.COMPOSER_SELECTOR = "[data-composer-seat]";
+// 输入框那层可编辑面。它是 contenteditable，插入符动效按它定位
+exports.COMPOSER_INPUT_SELECTOR = "[data-composer-input]";
+// 输入卡片（那条胶囊）。落在它里面的点击可能是提交
+exports.COMPOSER_CARD_SELECTOR = "[data-composer-card]";
+/**
+ * 提交之后 dsh 立刻挂上来的那条「即发即显」回显行；发送气泡的落点就是它。
+ * 排队的那一条落在队列坞里、也带这个属性，所以要飞的那条必须连同聊天列一起认
+ */
+exports.SUBMISSION_ECHO_SELECTOR = "[data-submission-echo]";
+/**
+ * 输入区里的纯文本框：提问卡片的作答框，以及排队消息的行内编辑框（子智能体跑着时追加的那几条在这里改）。
+ * 两者都是 textarea，都住在输入区座位里，主会话与侧栏里的子智能体会话都一样
+ */
+exports.COMPOSER_TEXTAREA_SELECTOR = "[data-composer-seat] textarea";
+/**
+ * 输入框下方的统计坞那一层：统计胶囊与上下文比例圆都住在它里面。
+ * 认坞只认它，不认类名——类名带构建期 hash
+ */
+exports.COMPOSER_DOCK_SELECTOR = "[data-composer-dock]";
+// 会滚动视口的按键；其余的（打字、复制）与滚动无关。与 dsh 自己认的那一组一致
+exports.SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+// dsh 给每一个过程组放的属性
+exports.PROCESS_GROUP_SELECTOR = "[data-step-process]";
+/**
+ * 过程组根上的档位标记：在，就说明这一档不收纳组体（详细与完全展开两档）。
+ * 这两档里组头仍在 DOM，只是被 dsh 裹进一个带 hidden 的壳，所以判档位只能靠它，不能靠找不到组头
+ */
+exports.PROCESS_EXPANDED_MODE_ATTRIBUTE = "data-group-expanded-mode";
+/**
+ * dsh 的折叠动效正在驱动这一行：collapse 是收起中，reveal 是展开中。
+ * 官方批量折叠与展开期间，插件的过程组自动开合与高度动画都要让开：同一行上叠两套高度动画只会互相打架。
+ * 列上的作用域标记（data-chat-motion=""）不算，只认这两个值
+ */
+exports.MOTION_ROW_SELECTOR = `[data-chat-motion="collapse"], [data-chat-motion="reveal"]`;
+/**
+ * 同一个契约的属性名形式。列上那个空值标记（data-chat-motion=""）表示「这一轮的开合动效归 dsh 管」，
+ * 与上面那两个值不是一回事：认行上的动效请用 MOTION_ROW_SELECTOR
+ */
+exports.MOTION_ATTRIBUTE = "data-chat-motion";
+// 过程组体；收起时带 hidden
+exports.PROCESS_BODY_SELECTOR = "[data-step-process-body]";
+// 过程组体里的内容层；组体滚的就是它
+exports.PROCESS_CONTENT_SELECTOR = "[data-step-process-content]";
+/**
+ * 一次 run_code 程序调用的根行。data-state 是程序阶段，开合控件在它内部的
+ * [data-disclosure-row][data-expandable] 上；cua_run_code 是另一条工具，不认它
+ */
+exports.PROGRAM_CALL_SELECTOR = `[data-program-call="run_code"]`;
+// 程序调用已经跑完、停稳的阶段值
+exports.PROGRAM_DONE_STATE = "ok";
+/**
+ * DisclosureRow 的被点那一行。展开体不在它身上，而在外层 header 的兄弟位置上，见下面那条
+ */
+exports.DISCLOSURE_ROW_SELECTOR = "[data-disclosure-row]";
+/**
+ * DisclosureRow 的外层头：把被点行与 headerAccessory 槽位一起裹住，展开体是它的兄弟。
+ * 取展开体必须先认它——只认被点行的话取到的是那个空槽位，不报错、只是不动了
+ */
+exports.DISCLOSURE_HEADER_SELECTOR = "[data-disclosure-header]";
+/**
+ * dsh 把配色方案投影到 body 上的属性：在就是深色。
+ * 光标的颜色按它分，宿主切主题时只动这一个属性（从无到有、从有到无）
+ */
+exports.DARK_THEME_ATTRIBUTE = "data-ds-dark-theme";
+    };
+
+    __registry["chat/token/token-speed.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.exceedsFadeSpeed = exceedsFadeSpeed;
+/** DSH 底栏按已结束步骤累计解码时间和输出量，第一步结束前可能没有读数 */
+function exceedsFadeSpeed(stats) {
+    if (stats === undefined || !(stats.decodeMs > 0))
+        return false;
+    return stats.decodeTokens * 1000 > MAX_FADE_TPS * stats.decodeMs;
+}
+const MAX_FADE_TPS = 170;
+    };
+
     __registry["chat/caret/caret-motion.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -337,6 +913,7 @@ exports.installCaretMotion = installCaretMotion;
  * 自绘的那根挂在可编辑面的父元素上，父元素不是定位上下文时补一个标记，由样式表补 position: relative
  * ⚠️ 原生被按下去、自绘没画出来就是读者看不见光标，所以量不出来一律退回原生，绝不维持现状
  */
+const scheduler_1 = require("../motion/scheduler");
 const dom_contract_1 = require("../../dom-contract");
 // 闪烁动画的名字。caret-motion-styles.ts 用它拼 keyframes，两处必须一字不差
 exports.CARET_BLINK_NAME = "dsh-chat-ux-caret-blink";
@@ -373,14 +950,7 @@ const MIRRORED_PROPERTY_LIST = [
 function installCaretMotion(readMotionMode) {
     // 每个可编辑面一份自绘状态。同屏只有一个面拿着焦点，所以这里通常只有一项
     const caretLayerMap = new Map();
-    // 一次同步已经排在下一帧
-    let syncQueued = false;
-    // 已经排出去的那一帧；0 表示没有。卸载时要能把它连同回调一起取消
-    let frameHandle = 0;
-    // 卸载之后一律不做
-    // 帧回调与聚焦定时器都可能还在路上：让它们跑完会重建出那根、重新挂上观察者，
-    // 而按掉原生插入符的标记已经在卸载时摘掉了，那一瞬读者没有光标
-    let disposed = false;
+    const motionScope = scheduler_1.motion.createScope("caret", "interaction");
     // 这一帧里来过一次输入。move 档靠它把打字和显式移动分开
     let typedThisFrame = false;
     // 减少动效偏好。开着时位移过渡整条被样式表停掉，也就没有合成层要提
@@ -390,20 +960,12 @@ function installCaretMotion(readMotionMode) {
     // 而 Chromium 在 End 之后画在行尾、其余时候画在行首，所以记住这一下
     let endKeyed = false;
     // 排一帧同步。同一帧里来多少次触发都只跑一次
-    const queueSync = () => {
-        if (disposed || syncQueued)
-            return;
-        syncQueued = true;
-        frameHandle = requestAnimationFrame(() => {
-            frameHandle = 0;
-            syncQueued = false;
-            if (disposed)
-                return;
-            const typing = typedThisFrame;
-            typedThisFrame = false;
-            sync(typing);
-        });
+    const flushCaret = () => {
+        const typing = typedThisFrame;
+        typedThisFrame = false;
+        sync(typing);
     };
+    const queueSync = () => motionScope.schedule(flushCaret);
     const markTyped = () => {
         typedThisFrame = true;
         endKeyed = false;
@@ -725,7 +1287,7 @@ function installCaretMotion(readMotionMode) {
         if (!instant && !reducedMotion.matches)
             armWillChange(layer);
         if (instant) {
-            requestAnimationFrame(() => {
+            motionScope.schedule(() => {
                 layer.caret.style.transitionProperty = "";
             });
         }
@@ -837,10 +1399,7 @@ function installCaretMotion(readMotionMode) {
     return {
         resync: queueSync,
         dispose: () => {
-            disposed = true;
-            if (frameHandle !== 0)
-                cancelAnimationFrame(frameHandle);
-            frameHandle = 0;
+            motionScope.dispose();
             document.removeEventListener("selectionchange", queueSync);
             document.removeEventListener("focusin", syncAfterFocusChange);
             document.removeEventListener("focusout", syncAfterFocusChange);
@@ -879,116 +1438,6 @@ function surfaceOf(element) {
         return null;
     return element.disabled || element.readOnly ? null : "plain";
 }
-    };
-
-    __registry["dom-contract.js"] = function (module, exports, require) {
-"use strict";
-/**
- * dsh 聊天区的 DOM 契约。
- *
- * 这里全是 dsh 自己发出的语义属性。它的 class 名每次都带构建期 hash，认了就等着随 dsh 发版而坏，
- * 所以本插件只认这些属性。一个契约被两个以上的模块读到就放到这里，散在各处各写一份，改一处就会漏一处
- */
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.DARK_THEME_ATTRIBUTE = exports.DISCLOSURE_HEADER_SELECTOR = exports.DISCLOSURE_ROW_SELECTOR = exports.PROGRAM_DONE_STATE = exports.PROGRAM_CALL_SELECTOR = exports.PROCESS_CONTENT_SELECTOR = exports.PROCESS_BODY_SELECTOR = exports.MOTION_ATTRIBUTE = exports.MOTION_ROW_SELECTOR = exports.PROCESS_EXPANDED_MODE_ATTRIBUTE = exports.PROCESS_GROUP_SELECTOR = exports.SCROLL_KEYS = exports.COMPOSER_DOCK_SELECTOR = exports.COMPOSER_TEXTAREA_SELECTOR = exports.SUBMISSION_ECHO_SELECTOR = exports.COMPOSER_CARD_SELECTOR = exports.COMPOSER_INPUT_SELECTOR = exports.COMPOSER_SELECTOR = exports.FOLLOW_THRESHOLD_PX = exports.FOLLOWING_TAIL_SELECTOR = exports.FOLLOWING_TAIL_ATTRIBUTE = exports.CONVERSATION_SCROLL_SELECTOR = exports.SHIMMER_ATTRIBUTE = exports.SHIMMER_SELECTOR = exports.RUNNING_STATE = exports.CALL_ROW_SELECTOR = exports.THINK_ROW_SELECTOR = exports.CHAT_FLOW_SELECTOR = void 0;
-// 聊天列
-exports.CHAT_FLOW_SELECTOR = "[data-chat-flow]";
-// 每一行思考行；它的阶段看 data-state
-exports.THINK_ROW_SELECTOR = `[data-variant="think"]`;
-/**
- * 每一次工具调用的包装层：根调用与 run_code 里派发出去的子调用都带它，卡片三个阶段复用同一个节点。
- * 它与思考行是结构时刻的两个锚点，它们第一次渲染时 dsh 的跟随最容易掉队
- */
-exports.CALL_ROW_SELECTOR = "[data-chat-call-id]";
-// 模型还在思考、过程还在跑时的阶段值
-exports.RUNNING_STATE = "running";
-/**
- * TextShimmer 正在扫光的元素：它在，就说明这一段内容还在动。
- * 2026-09 起这个属性叫 data-shimmer，2026-10-17 起不再认旧名 data-text-shimmer
- */
-exports.SHIMMER_SELECTOR = "[data-shimmer]";
-// 同一个契约的属性名形式，喂 attributeFilter 用
-exports.SHIMMER_ATTRIBUTE = "data-shimmer";
-// 聊天列的滚动容器。dsh 的跟随逻辑挂在它身上，程序化焦点不该把它带动
-exports.CONVERSATION_SCROLL_SELECTOR = "[data-conversation-scroll]";
-/**
- * 跟随开着时 dsh 挂在聊天框架上的语义属性；它没了，就说明跟随已经被关掉。
- * 属性名与选择器两种形式各有人用：前者喂 attributeFilter，后者查页面，两个都写在这里
- */
-exports.FOLLOWING_TAIL_ATTRIBUTE = "data-chat-following-tail";
-// 同一个契约的选择器形式
-exports.FOLLOWING_TAIL_SELECTOR = "[" + exports.FOLLOWING_TAIL_ATTRIBUTE + "]";
-/**
- * 读者离底部多近才算贴着底部，取 dsh 自己的 FOLLOW_THRESHOLD + 1。
- * 那条线以内，dsh 把内容增长当成跟着尾巴走：尺寸一变就瞬时滚到底
- */
-exports.FOLLOW_THRESHOLD_PX = 25;
-// 输入区。落在它里面的指针与按键是读者在打字，不是在接管滚动
-exports.COMPOSER_SELECTOR = "[data-composer-seat]";
-// 输入框那层可编辑面。它是 contenteditable，插入符动效按它定位
-exports.COMPOSER_INPUT_SELECTOR = "[data-composer-input]";
-// 输入卡片（那条胶囊）。落在它里面的点击可能是提交
-exports.COMPOSER_CARD_SELECTOR = "[data-composer-card]";
-/**
- * 提交之后 dsh 立刻挂上来的那条「即发即显」回显行；发送气泡的落点就是它。
- * 排队的那一条落在队列坞里、也带这个属性，所以要飞的那条必须连同聊天列一起认
- */
-exports.SUBMISSION_ECHO_SELECTOR = "[data-submission-echo]";
-/**
- * 输入区里的纯文本框：提问卡片的作答框，以及排队消息的行内编辑框（子智能体跑着时追加的那几条在这里改）。
- * 两者都是 textarea，都住在输入区座位里，主会话与侧栏里的子智能体会话都一样
- */
-exports.COMPOSER_TEXTAREA_SELECTOR = "[data-composer-seat] textarea";
-/**
- * 输入框下方的统计坞那一层：统计胶囊与上下文比例圆都住在它里面。
- * 认坞只认它，不认类名——类名带构建期 hash
- */
-exports.COMPOSER_DOCK_SELECTOR = "[data-composer-dock]";
-// 会滚动视口的按键；其余的（打字、复制）与滚动无关。与 dsh 自己认的那一组一致
-exports.SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
-// dsh 给每一个过程组放的属性
-exports.PROCESS_GROUP_SELECTOR = "[data-step-process]";
-/**
- * 过程组根上的档位标记：在，就说明这一档不收纳组体（详细与完全展开两档）。
- * 这两档里组头仍在 DOM，只是被 dsh 裹进一个带 hidden 的壳，所以判档位只能靠它，不能靠找不到组头
- */
-exports.PROCESS_EXPANDED_MODE_ATTRIBUTE = "data-group-expanded-mode";
-/**
- * dsh 的折叠动效正在驱动这一行：collapse 是收起中，reveal 是展开中。
- * 官方批量折叠与展开期间，插件的过程组自动开合与高度动画都要让开：同一行上叠两套高度动画只会互相打架。
- * 列上的作用域标记（data-chat-motion=""）不算，只认这两个值
- */
-exports.MOTION_ROW_SELECTOR = `[data-chat-motion="collapse"], [data-chat-motion="reveal"]`;
-/**
- * 同一个契约的属性名形式。列上那个空值标记（data-chat-motion=""）表示「这一轮的开合动效归 dsh 管」，
- * 与上面那两个值不是一回事：认行上的动效请用 MOTION_ROW_SELECTOR
- */
-exports.MOTION_ATTRIBUTE = "data-chat-motion";
-// 过程组体；收起时带 hidden
-exports.PROCESS_BODY_SELECTOR = "[data-step-process-body]";
-// 过程组体里的内容层；组体滚的就是它
-exports.PROCESS_CONTENT_SELECTOR = "[data-step-process-content]";
-/**
- * 一次 run_code 程序调用的根行。data-state 是程序阶段，开合控件在它内部的
- * [data-disclosure-row][data-expandable] 上；cua_run_code 是另一条工具，不认它
- */
-exports.PROGRAM_CALL_SELECTOR = `[data-program-call="run_code"]`;
-// 程序调用已经跑完、停稳的阶段值
-exports.PROGRAM_DONE_STATE = "ok";
-/**
- * DisclosureRow 的被点那一行。展开体不在它身上，而在外层 header 的兄弟位置上，见下面那条
- */
-exports.DISCLOSURE_ROW_SELECTOR = "[data-disclosure-row]";
-/**
- * DisclosureRow 的外层头：把被点行与 headerAccessory 槽位一起裹住，展开体是它的兄弟。
- * 取展开体必须先认它——只认被点行的话取到的是那个空槽位，不报错、只是不动了
- */
-exports.DISCLOSURE_HEADER_SELECTOR = "[data-disclosure-header]";
-/**
- * dsh 把配色方案投影到 body 上的属性：在就是深色。
- * 光标的颜色按它分，宿主切主题时只动这一个属性（从无到有、从有到无）
- */
-exports.DARK_THEME_ATTRIBUTE = "data-ds-dark-theme";
     };
 
     __registry["chat/notify/ask-notify.js"] = function (module, exports, require) {
@@ -1910,7 +2359,7 @@ const hitReelMirror = createSettingMirror(settings_scope_1.DEFAULT_HIT_REEL, sec
     __registry["settings/settings-scope.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DEFAULT_DONE_NOTIFY = exports.DEFAULT_ASK_NOTIFY = exports.DEFAULT_SEND_FLIGHT = exports.DEFAULT_FOLLOW_ON_APPEAR = exports.DEFAULT_LIVE_DIFF = exports.DEFAULT_COMPOSER_GLASS = exports.DEFAULT_CONTEXT_PIE = exports.DEFAULT_HIT_REEL = exports.DEFAULT_CARET_MOTION = exports.DEFAULT_AUTO_FOLD = void 0;
+exports.DEFAULT_DONE_NOTIFY = exports.DEFAULT_ASK_NOTIFY = exports.DEFAULT_TOKEN_FADE = exports.DEFAULT_SEND_FLIGHT = exports.DEFAULT_FOLLOW_ON_APPEAR = exports.DEFAULT_LIVE_DIFF = exports.DEFAULT_COMPOSER_GLASS = exports.DEFAULT_CONTEXT_PIE = exports.DEFAULT_HIT_REEL = exports.DEFAULT_CARET_MOTION = exports.DEFAULT_AUTO_FOLD = void 0;
 // 下面每个默认值在 host 侧 src/index.ts 里都有一份，改一处就要改另一处
 // 思考行、过程组与程序行自己开合，这是本插件的主要效果
 exports.DEFAULT_AUTO_FOLD = true;
@@ -1928,6 +2377,8 @@ exports.DEFAULT_LIVE_DIFF = true;
 exports.DEFAULT_FOLLOW_ON_APPEAR = true;
 // 发送那一下，整张输入卡片收成落点那条气泡。关掉时气泡直接出现在那里
 exports.DEFAULT_SEND_FLIGHT = true;
+// 普通正文和展开的思考内容逐字淡入
+exports.DEFAULT_TOKEN_FADE = true;
 // 等读者动手时的系统通知。默认一律弹：它停下来等你这件事本身就要紧，不挑窗口在不在前台
 exports.DEFAULT_ASK_NOTIFY = "always";
 // 任务结束时的系统通知。默认也一律弹：跑完了正是读者想知道的时刻，与「等读者动手」同一档
@@ -2329,6 +2780,7 @@ const jsx_runtime_1 = require("react/jsx-runtime");
  * 命中率胶囊、上下文占用的百分比、文件变更行行尾那两个 +n 与 -m 都用它；颜色不在这一截里，它不写 color，
  * 从调用方挂在外面那一层继承，段标记与段内位置也归调用方写
  */
+const scheduler_1 = require("../motion/scheduler");
 const react_1 = require("react");
 const reel_styles_1 = require("./reel-styles");
 // 读数中间那一段的形状：一至六位整数，可带一位小数；首尾那两个不变的标记由调用方给
@@ -2350,11 +2802,13 @@ function DigitReel(props) {
 function Digit({ digit, place }) {
     // 读数一变就把原来那个挪到「上一个」的位置，新数字接替它。key 用的是数字本身，所以没变的那一位
     // 不会重新挂载、也就不会播动画：读数一变就让每位都弹，看着像一直在抽
-    const [reelPair, setReelPair] = (0, react_1.useState)({ shown: digit, previous: null });
-    if (reelPair.shown !== digit)
-        setReelPair({ shown: digit, previous: reelPair.shown });
-    const staggerStyle = { animationDelay: String(place * reel_styles_1.REEL_STAGGER_MS) + "ms" };
-    return ((0, jsx_runtime_1.jsxs)("span", { className: reel_styles_1.REEL_SLOT_CLASS, children: [reelPair.previous !== null && ((0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_WAS_CLASS, style: staggerStyle, children: reelPair.previous }, "was-" + String(reelPair.previous))), (0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_CELL_CLASS, style: staggerStyle, children: digit }, "now-" + String(reelPair.shown))] }));
+    const [reelPair, setReelPair] = (0, react_1.useState)(() => ({ shown: digit, previous: null, skipAnimation: scheduler_1.motion.overloaded() }));
+    if (reelPair.shown !== digit) {
+        const skipAnimation = scheduler_1.motion.overloaded();
+        setReelPair({ shown: digit, previous: skipAnimation ? null : reelPair.shown, skipAnimation });
+    }
+    const reelAnimationStyle = reelPair.skipAnimation ? { animation: "none" } : { animationDelay: String(place * reel_styles_1.REEL_STAGGER_MS) + "ms" };
+    return ((0, jsx_runtime_1.jsxs)("span", { className: reel_styles_1.REEL_SLOT_CLASS, children: [reelPair.previous !== null && ((0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_WAS_CLASS, style: reelAnimationStyle, children: reelPair.previous }, "was-" + String(reelPair.previous))), (0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_CELL_CLASS, style: reelAnimationStyle, children: digit }, "now-" + String(reelPair.shown))] }));
 }
 // 把读数拆成整数部分与那一位小数：先按调用方给的形状削掉首尾那两个不变的标记，再认中间那一段
 // 两个标记都是空串时（行尾统计没有后缀）就是削掉零个字符，所以「有没有标记」这一层不必单独判
@@ -2539,6 +2993,7 @@ exports.installComposerGlass = installComposerGlass;
  * 所以这一处去量它。只在读者打开这个开关时安装（见 index.tsx 的 syncGlass），要量的只有两个盒子：
  * 座位与卡片各挂一个 ResizeObserver，另有一个 MutationObserver 认座位出现与消失（切会话时整棵子树会重建）
  */
+const scheduler_1 = require("../motion/scheduler");
 const composer_glass_styles_1 = require("./composer-glass-styles");
 // 座位与卡片的选择器，两个都是 dsh 自己的语义属性
 const SEAT_SELECTOR = "[data-composer-seat]";
@@ -2550,7 +3005,7 @@ const ADD_SELECTOR = `button[aria-haspopup="listbox"]`;
 // 装上这一处，返回卸下观察者与清掉写过属性的把手
 function installComposerGlass() {
     const observedSeatSet = new Set();
-    let reconcileScheduled = false;
+    const motionScope = scheduler_1.motion.createScope("glass", "layout");
     let disposed = false;
     // 量一次座位：卡片在就写两条边并认一次那几枚按钮，不在就清掉（缺口回退成零高，也就是整块底）
     const measureSeat = (seat) => {
@@ -2604,20 +3059,11 @@ function installComposerGlass() {
         }
     };
     // 对账排到下一帧、一帧最多一次：这一处在折叠与流式这些 DOM 高频变动的时刻被叫醒，别让它一帧里查好几遍文档
-    const scheduleReconcile = () => {
-        if (reconcileScheduled || disposed)
-            return;
-        reconcileScheduled = true;
-        requestAnimationFrame(() => {
-            reconcileScheduled = false;
-            reconcileSeats();
-        });
-    };
     const mutationObserver = new MutationObserver((records) => {
         for (const record of records) {
             if (![...record.addedNodes, ...record.removedNodes].some(touchesGlass))
                 continue;
-            scheduleReconcile();
+            motionScope.schedule(reconcileSeats);
             return;
         }
     });
@@ -2625,6 +3071,7 @@ function installComposerGlass() {
     mutationObserver.observe(document.body, { childList: true, subtree: true });
     return () => {
         disposed = true;
+        motionScope.dispose();
         mutationObserver.disconnect();
         resizeObserver.disconnect();
         for (const seat of observedSeatSet) {
@@ -2919,6 +3366,7 @@ exports.pieImage = pieImage;
  *
  * 颜色仍归样式表：这里只把求值后的颜色读出来涂进图里，色标与插值在 context-meter-styles
  */
+const scheduler_1 = require("../motion/scheduler");
 const dom_contract_1 = require("../../dom-contract");
 const ramp_1 = require("../ramp");
 const reel_host_1 = require("../reel/reel-host");
@@ -2979,7 +3427,7 @@ const paintedPies = new WeakMap();
  */
 function installContextMeterPie() {
     let dock = null;
-    let frameHandle = 0;
+    const motionScope = scheduler_1.motion.createScope("context-pie", "decoration");
     // 坞那一层带 data-composer-dock，比例圆与统计胶囊都是它的直接子元素；认过就记住，换会话换掉它时重认
     const readDockChildren = () => {
         if (dock !== null && dock.isConnected)
@@ -3004,25 +3452,16 @@ function installContextMeterPie() {
         const only = candidates[0];
         if (only === undefined)
             return;
-        paintContextMeter(only);
+        paintContextMeter(only, motionScope);
     };
     paintDockChildren();
-    // 流式期间每一次字符变化都会叫到这里，所以只登记一帧：一帧最多认一次
-    const observer = new MutationObserver(() => {
-        if (frameHandle !== 0)
-            return;
-        frameHandle = requestAnimationFrame(() => {
-            frameHandle = 0;
-            paintDockChildren();
-        });
-    });
+    const observer = new MutationObserver(() => motionScope.schedule(paintDockChildren));
     // 不盯 characterData：流式输出每一批都会往思考行里加字，那是这条链路里最密的一路，而读数只在
     // 百分比真的翻一格时才变，那时 dsh 会重设读数那一截的 textContent，也就是一次 childList
     observer.observe(document.body, { subtree: true, childList: true });
     return () => {
         observer.disconnect();
-        if (frameHandle !== 0)
-            cancelAnimationFrame(frameHandle);
+        motionScope.dispose();
         releasePieTakeover();
     };
 }
@@ -3118,7 +3557,7 @@ function round2(value) {
  * 认一枚比例圆：读它的百分比，把色阶的段与位置写到按钮上，再给读数挂上数字滚动、把饼画成按钮的背景图
  * 认不出来的候选什么都不做
  */
-function paintContextMeter(root) {
+function paintContextMeter(root, motionScope) {
     const trigger = root.querySelector(TRIGGER_SELECTOR);
     if (!(trigger instanceof HTMLElement) || trigger.querySelector("svg") === null)
         return;
@@ -3147,7 +3586,7 @@ function paintContextMeter(root) {
     // 按钮的默认文字色，饼会画成灰的，而且要等到下一次 DOM 变化才会重画
     root.setAttribute(context_meter_styles_1.CONTEXT_PIE_ATTRIBUTE, "");
     // 画不出来就把属性撤回去：原环还在，读者看到的是一个环，而不是环被藏起来、饼又没有的空格
-    if (!startPieGrow(trigger, percent, reading))
+    if (!startPieGrow(trigger, percent, reading, motionScope))
         root.removeAttribute(context_meter_styles_1.CONTEXT_PIE_ATTRIBUTE);
 }
 /**
@@ -3156,7 +3595,7 @@ function paintContextMeter(root) {
  * 底色与扇形色都从计算样式里读：段标记刚写上去，读数那一截的 color 就是这一档的颜色。读不到底色就什么都
  * 不画——那说明样式表没上（或者名字改了），此时把原环藏起来只会留下一块空白
  */
-function startPieGrow(trigger, target, reading) {
+function startPieGrow(trigger, target, reading, motionScope) {
     // 扇形色就是 color-mix 算出来的那一份（常常是 oklch(...) 写法），直接拼进图片文档即可：图片文档认它，
     // 与 rgb 字面值画出同一个像素
     const readingStyle = getComputedStyle(reading);
@@ -3166,13 +3605,11 @@ function startPieGrow(trigger, target, reading) {
     if (tone === "" || rest === "")
         return false;
     const previous = paintedPies.get(trigger);
-    // 读数与色都没变、也没有一帧在跑：不写第二遍
-    if (previous !== undefined && previous.handle === 0 && previous.percent === target
+    // 同一个目标不重启动画，避免无关 DOM 变化反复推迟结束时间
+    if (previous !== undefined && previous.motionScope === motionScope && previous.to === target
         && previous.tone === tone && previous.rest === rest)
         return true;
     // 上一次还在跑就被新读数打断了：从它当前显示的那一格接着往新目标走，不从起点重来
-    if (previous !== undefined && previous.handle !== 0)
-        cancelAnimationFrame(previous.handle);
     const from = previous === undefined ? 0 : previous.percent;
     // 背景图那四个属性只在接管时写一次，之后的每一帧只换图
     if (previous === undefined) {
@@ -3184,7 +3621,7 @@ function startPieGrow(trigger, target, reading) {
     }
     const piePaint = {
         percent: from,
-        handle: 0,
+        motionScope,
         tone,
         rest,
         from,
@@ -3201,35 +3638,23 @@ function startPieGrow(trigger, target, reading) {
     }
     // 背景图是一整张 data URL 的 SVG，换图插不了值；CSS 过渡只能落在 conic-gradient 上，而它在 16px 这个
     // 尺寸上的硬边有锯齿。所以留着背景图，一次变化十二帧上下，由 rAF 推读数、每帧重画一张
-    piePaint.handle = requestAnimationFrame((now) => advancePieGrow(trigger, now));
+    const advancePieGrow = ({ time, overloaded }) => {
+        if (!trigger.isConnected || paintedPies.get(trigger) !== piePaint)
+            return;
+        const progress = overloaded ? 1 : Math.max(0, Math.min(1, (time - piePaint.startedAt) / GROW_MS));
+        const eased = 1 - (1 - progress) ** 3;
+        piePaint.percent = piePaint.from + (piePaint.to - piePaint.from) * eased;
+        writePieImage(trigger, piePaint.percent, piePaint.tone, piePaint.rest);
+        if (progress < 1)
+            motionScope.schedule(advancePieGrow);
+    };
+    motionScope.schedule(advancePieGrow);
     return true;
 }
 // 把读数对应的那张图写进那颗按钮
 function writePieImage(trigger, percent, tone, rest) {
     trigger.style.backgroundImage = pieImage(percent, tone, rest);
 }
-/**
- * 推一帧：把这一枚饼从起点的读数推到终点的读数
- * 缓动是收尾那一种，与数字滚动那条 CSS 曲线同一档；JS 里没有现成的三次贝塞尔求值，为一条曲线搬进来一个
- * 求解器不值，220ms 上两者的差别看不出来
- */
-function advancePieGrow(trigger, now) {
-    const piePaint = paintedPies.get(trigger);
-    if (piePaint === undefined)
-        return;
-    const progress = Math.min(1, (now - piePaint.startedAt) / GROW_MS);
-    if (progress >= 1) {
-        piePaint.percent = piePaint.to;
-        piePaint.handle = 0;
-        writePieImage(trigger, piePaint.to, piePaint.tone, piePaint.rest);
-        return;
-    }
-    const eased = 1 - (1 - progress) ** 3;
-    piePaint.percent = piePaint.from + (piePaint.to - piePaint.from) * eased;
-    writePieImage(trigger, piePaint.percent, piePaint.tone, piePaint.rest);
-    piePaint.handle = requestAnimationFrame((next) => advancePieGrow(trigger, next));
-}
-// 系统说「减少动态效果」：扩张那一下不跑，直接落定
 function reduceMotion() {
     return globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
@@ -3245,9 +3670,6 @@ function releasePieTakeover() {
     for (const trigger of document.querySelectorAll("[" + ramp_1.RAMP_SPAN_ATTRIBUTE + "]")) {
         if (!(trigger instanceof HTMLElement))
             continue;
-        const piePaint = paintedPies.get(trigger);
-        if (piePaint !== undefined && piePaint.handle !== 0)
-            cancelAnimationFrame(piePaint.handle);
         trigger.removeAttribute(ramp_1.RAMP_SPAN_ATTRIBUTE);
         trigger.style.removeProperty(ramp_1.RAMP_POSITION_VAR);
         trigger.style.removeProperty("background-image");
@@ -3268,7 +3690,7 @@ const jsx_runtime_1 = require("react/jsx-runtime");
 /**
  * 把数字滚动挂进 dsh 自己渲染的那串读数旁边。
  *
- * 上下文占用那串百分比不是座位——dsh 在 ContextMeter 里直接渲染一个 span，插件接不过来，所以这里认到
+ * 上下文占用那串百分比与 run_code 程序行的 ×N 都不是座位——dsh 直接渲染它们，插件接不过来，所以这里认到
  * 那一截之后挂一棵只属于自己的 React 树，渲染同一枚 DigitReel，两处的滚动必然一致。
  * 挂的位置是读数那一截的父级，不是读数里面：dsh 重设 textContent 时会连带清掉塞进去的节点，塞在里面的
  * 写法每次读数更新都被抹掉一次，那一截的 textContent 还会读成 26%26%，判据随即认不出读数。
@@ -3282,8 +3704,11 @@ const READING_PATTERN = /^(\d{1,3})%$/;
 // 每一处挂载：那棵树、它的容器，以及上一帧喂进去的读数；键是容器所在的元素
 const hostMap = new WeakMap();
 // 在读数那一截旁边放上或更新数字滚动；读数形状对不上就什么都不做，返回 false，调用方照旧留着原文本
-function paintReel(host, reading, text) {
-    if (READING_PATTERN.exec(text) === null)
+function paintReel(host, reading, text, options = {}) {
+    const pattern = options.pattern ?? READING_PATTERN;
+    const prefix = options.prefix ?? "";
+    const suffix = options.suffix ?? "%";
+    if (pattern.exec(text) === null)
         return false;
     reading.setAttribute(reel_styles_1.REEL_TAKEOVER_ATTRIBUTE, "");
     const knownHost = hostMap.get(host);
@@ -3291,7 +3716,7 @@ function paintReel(host, reading, text) {
         if (knownHost.renderedText === text)
             return true;
         knownHost.renderedText = text;
-        knownHost.root.render((0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: text, rolling: true, spoken: false }));
+        knownHost.root.render((0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: text, prefix: prefix, suffix: suffix, rolling: true, spoken: false }));
         return true;
     }
     // 上一棵已经不在这棵树里（dsh 把那个父级连同我们一起换掉了）：先卸掉再重挂
@@ -3299,15 +3724,17 @@ function paintReel(host, reading, text) {
         knownHost.root.unmount();
     const reelContainer = document.createElement("span");
     reelContainer.className = reel_styles_1.REEL_HOST_CLASS;
-    host.appendChild(reelContainer);
+    if (options.before === true)
+        host.insertBefore(reelContainer, reading);
+    else
+        host.appendChild(reelContainer);
     const reelRoot = (0, client_1.createRoot)(reelContainer);
-    reelRoot.render((0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: text, rolling: true, spoken: false }));
+    reelRoot.render((0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: text, prefix: prefix, suffix: suffix, rolling: true, spoken: false }));
     hostMap.set(host, { root: reelRoot, reelContainer, renderedText: text });
     return true;
 }
 // 卸下这一处的数字滚动：原文本回到原样
-function releaseReel(reading) {
-    const host = reading.parentElement;
+function releaseReel(reading, host = reading.parentElement) {
     const knownHost = host === null ? undefined : hostMap.get(host);
     if (host === null || knownHost === undefined) {
         reading.removeAttribute(reel_styles_1.REEL_TAKEOVER_ATTRIBUTE);
@@ -4196,6 +4623,263 @@ body {
 `;
     };
 
+    __registry["chat/program-count/program-count-reel.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.installProgramCountReel = installProgramCountReel;
+/**
+ * run_code 程序行头部的 ×N：认出数量，把原文本让开，在同一位置挂上 DigitReel
+ *
+ * 数量不是座位，也没有独立属性；只认 disclosure row 里第一段形状为 ×N 的文本。
+ * 观察器只排一帧，数量变化时更新同一棵 React 树，不重建，也不从 0 重播
+ */
+const dom_contract_1 = require("../../dom-contract");
+const reel_host_1 = require("../reel/reel-host");
+const reel_styles_1 = require("../reel/reel-styles");
+const program_count_text_1 = require("./program-count-text");
+const program_count_styles_1 = require("./program-count-styles");
+/**
+ * 装上程序行数量的数字轮。返回卸载函数：撤掉观察器、React 树和所有标记
+ */
+function installProgramCountReel() {
+    // 每个程序行当前接管的数量文本；WeakMap 只用来按程序行取，卸载靠 observedProgramSet 遍历
+    const readingByProgramMap = new WeakMap();
+    // 数量被 React 摘掉后 parentElement 已经是 null，释放时得靠这一份记住当初挂在哪
+    const hostByProgramMap = new WeakMap();
+    const observedProgramSet = new Set();
+    const pendingProgramSet = new Set();
+    let flushFrame = 0;
+    const releaseProgram = (program) => {
+        const reading = readingByProgramMap.get(program);
+        const host = hostByProgramMap.get(program);
+        readingByProgramMap.delete(program);
+        hostByProgramMap.delete(program);
+        observedProgramSet.delete(program);
+        if (reading === undefined)
+            return;
+        host?.removeAttribute(program_count_styles_1.PROGRAM_COUNT_HOST_ATTRIBUTE);
+        reading.removeAttribute(program_count_styles_1.PROGRAM_COUNT_ATTRIBUTE);
+        (0, reel_host_1.releaseReel)(reading, host ?? null);
+    };
+    const paintProgram = (program) => {
+        if (!program.isConnected) {
+            releaseProgram(program);
+            return;
+        }
+        const reading = findCountReading(program);
+        if (reading === null) {
+            releaseProgram(program);
+            return;
+        }
+        const previous = readingByProgramMap.get(program);
+        if (previous !== undefined && previous !== reading) {
+            const previousHost = hostByProgramMap.get(program);
+            previousHost?.removeAttribute(program_count_styles_1.PROGRAM_COUNT_HOST_ATTRIBUTE);
+            previous.removeAttribute(program_count_styles_1.PROGRAM_COUNT_ATTRIBUTE);
+            (0, reel_host_1.releaseReel)(previous, previousHost ?? null);
+            readingByProgramMap.delete(program);
+            hostByProgramMap.delete(program);
+        }
+        const host = reading.parentElement;
+        if (host === null) {
+            releaseProgram(program);
+            return;
+        }
+        const text = reading.textContent?.trim() ?? "";
+        if (!program_count_text_1.PROGRAM_COUNT_PATTERN.test(text)) {
+            releaseProgram(program);
+            return;
+        }
+        reading.setAttribute(program_count_styles_1.PROGRAM_COUNT_ATTRIBUTE, "");
+        readingByProgramMap.set(program, reading);
+        observedProgramSet.add(program);
+        const painted = (0, reel_host_1.paintReel)(host, reading, text, {
+            pattern: program_count_text_1.PROGRAM_COUNT_PATTERN,
+            prefix: "×",
+            suffix: "",
+            before: true,
+        });
+        if (!painted) {
+            releaseProgram(program);
+            return;
+        }
+        hostByProgramMap.set(program, host);
+        host.setAttribute(program_count_styles_1.PROGRAM_COUNT_HOST_ATTRIBUTE, "");
+        const reelHost = host.querySelector("." + reel_styles_1.REEL_HOST_CLASS);
+        if (reelHost !== null) {
+            reelHost.style.setProperty("--dsh-chat-ux-program-count-left", reading.offsetLeft + "px");
+        }
+    };
+    const flush = () => {
+        flushFrame = 0;
+        const programList = [...pendingProgramSet];
+        pendingProgramSet.clear();
+        for (const program of programList)
+            paintProgram(program);
+    };
+    const schedule = (program) => {
+        if (!program.isConnected)
+            return;
+        pendingProgramSet.add(program);
+        if (flushFrame !== 0)
+            return;
+        flushFrame = window.requestAnimationFrame(flush);
+    };
+    const observer = new MutationObserver((records) => {
+        for (const record of records) {
+            // 标题宽度、数量宽度、描述变化都可能改变数量的 offsetLeft；统一排一帧再量
+            if (record.type === "characterData") {
+                const parent = record.target.parentElement;
+                const program = parent?.closest(dom_contract_1.PROGRAM_CALL_SELECTOR) ?? null;
+                if (program !== null)
+                    schedule(program);
+                continue;
+            }
+            const target = record.target instanceof Element ? record.target : record.target.parentElement;
+            const program = target?.closest(dom_contract_1.PROGRAM_CALL_SELECTOR) ?? null;
+            if (program !== null)
+                schedule(program);
+            for (const node of record.removedNodes) {
+                if (!(node instanceof Element))
+                    continue;
+                const removedProgramList = node.matches(dom_contract_1.PROGRAM_CALL_SELECTOR)
+                    ? [node]
+                    : [...node.querySelectorAll(dom_contract_1.PROGRAM_CALL_SELECTOR)];
+                for (const removedProgram of removedProgramList)
+                    releaseProgram(removedProgram);
+            }
+            for (const node of record.addedNodes) {
+                if (!(node instanceof Element))
+                    continue;
+                if (node.matches(dom_contract_1.PROGRAM_CALL_SELECTOR))
+                    schedule(node);
+                for (const addedProgram of node.querySelectorAll(dom_contract_1.PROGRAM_CALL_SELECTOR))
+                    schedule(addedProgram);
+            }
+        }
+    });
+    observer.observe(document.body ?? document.documentElement, { subtree: true, childList: true, characterData: true });
+    for (const program of document.querySelectorAll(dom_contract_1.PROGRAM_CALL_SELECTOR))
+        schedule(program);
+    return () => {
+        observer.disconnect();
+        if (flushFrame !== 0)
+            window.cancelAnimationFrame(flushFrame);
+        flushFrame = 0;
+        pendingProgramSet.clear();
+        for (const program of [...observedProgramSet])
+            releaseProgram(program);
+        observedProgramSet.clear();
+    };
+}
+// 第一段形状为 ×N 的文本就是数量；装饰副本在 inert 里，接管层里的数字也要跳过，
+// 否则第二次扫描会把数字轮自己画出来的 ×N 当成源文本，再挂一层
+function findCountReading(program) {
+    const row = program.querySelector(dom_contract_1.DISCLOSURE_ROW_SELECTOR);
+    if (row === null)
+        return null;
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const parent = node.parentElement;
+        if (parent === null || parent.closest("[inert]") !== null)
+            continue;
+        if (parent.closest("." + reel_styles_1.REEL_HOST_CLASS) !== null)
+            continue;
+        const text = node.nodeValue?.trim() ?? "";
+        if (!program_count_text_1.PROGRAM_COUNT_PATTERN.test(text))
+            continue;
+        return parent;
+    }
+    return null;
+}
+    };
+
+    __registry["chat/program-count/program-count-text.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.PROGRAM_COUNT_PATTERN = void 0;
+/**
+ * run_code 程序行头部的 ×N；只认 DSH 现在写的那一种形状
+ */
+exports.PROGRAM_COUNT_PATTERN = /^×\d{1,6}$/;
+    };
+
+    __registry["chat/program-count/program-count-styles.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.PROGRAM_COUNT_CSS = exports.PROGRAM_COUNT_HOST_ATTRIBUTE = exports.PROGRAM_COUNT_ATTRIBUTE = void 0;
+/**
+ * run_code 程序行头部 ×N 的配色与数字轮接管样式
+ *
+ * 数量不是座位，dsh 只把它写成标题行里的一段文本；标记由 program-count-reel 写上去
+ */
+const dom_contract_1 = require("../../dom-contract");
+const reel_styles_1 = require("../reel/reel-styles");
+const program_count_colors_1 = require("./program-count-colors");
+// 挂在被接管的数量文本上
+exports.PROGRAM_COUNT_ATTRIBUTE = "data-dsh-chat-ux-program-count";
+// 挂在数量所在的 TextShimmer 内容层上：数字轮要相对它定位，原数量继续占宽
+exports.PROGRAM_COUNT_HOST_ATTRIBUTE = "data-dsh-chat-ux-program-count-host";
+exports.PROGRAM_COUNT_CSS = `
+body {
+  --dsh-chat-ux-program-count: ${program_count_colors_1.PROGRAM_COUNT_LIGHT_COLOR};
+}
+
+body[${dom_contract_1.DARK_THEME_ATTRIBUTE}] {
+  --dsh-chat-ux-program-count: ${program_count_colors_1.PROGRAM_COUNT_DARK_COLOR};
+}
+
+/* 数量的原文本只藏视觉、保留占宽与无障碍文本：流光副本与真实行的宽度因此完全一致。
+   不用 visibility: hidden，那会连读屏一起藏掉；数字轮自己标了 aria-hidden，读屏读的是这一截 */
+${dom_contract_1.PROGRAM_CALL_SELECTOR} [${exports.PROGRAM_COUNT_ATTRIBUTE}][${reel_styles_1.REEL_TAKEOVER_ATTRIBUTE}] {
+  opacity: 0;
+}
+
+/* TextShimmer 活动时会把整段内容再画一份装饰副本；那份里的 ×N 只藏视觉、保留占位，
+   否则它会和数字轮在同一格叠字，而 display: none 又会让副本里的描述整体左移、与真行错位。
+   真实数量的 TextContent 没有这个属性 */
+${dom_contract_1.PROGRAM_CALL_SELECTOR} [data-shimmer-text^="×"] {
+  visibility: hidden;
+}
+
+/* 数字轮挂在数量原来的位置：数量留在文档流里占宽，数字轮绝对定位盖住它。
+   left 由 program-count-reel 按数量的 offsetLeft 写进来，父级因此要成为定位上下文 */
+${dom_contract_1.PROGRAM_CALL_SELECTOR} [${exports.PROGRAM_COUNT_HOST_ATTRIBUTE}] {
+  position: relative;
+}
+
+${dom_contract_1.PROGRAM_CALL_SELECTOR} .${reel_styles_1.REEL_HOST_CLASS} {
+  position: absolute;
+  top: 0;
+  left: var(--dsh-chat-ux-program-count-left, 0px);
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--dsh-chat-ux-program-count);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  font-variant-numeric: tabular-nums;
+}
+
+${dom_contract_1.PROGRAM_CALL_SELECTOR} .${reel_styles_1.REEL_HOST_CLASS} .${reel_styles_1.REEL_TEXT_CLASS} {
+  --dsh-chat-ux-reel-cell: calc(24px + var(--dsh-content-font-delta, 0px));
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+}
+`;
+    };
+
+    __registry["chat/program-count/program-count-colors.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.PROGRAM_COUNT_DARK_COLOR = exports.PROGRAM_COUNT_LIGHT_COLOR = void 0;
+/**
+ * 程序行数量的两种主题色；浅色与深色由 program-count-styles 分别挂到 body 上
+ */
+exports.PROGRAM_COUNT_LIGHT_COLOR = "#1E40AF";
+exports.PROGRAM_COUNT_DARK_COLOR = "#5686FE";
+    };
+
     __registry["chat/team-toggle.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -4362,124 +5046,250 @@ const groups = ["progress", "uncertainties", "userActions"];
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.installCallAppearFollow = installCallAppearFollow;
-/**
- * 工具行与思考行第一次出现在页面上时，把它们所在的滚动器补到底。
- *
- * dsh 的跟随在结构时刻最容易掉队：一行新内容插进来、高度跳一截，它那套平滑滚动还在重排而内容继续长，
- * 位置就落后了。实测一次 run_code 执行（标准档，33 次结构行到达）有两次落后一百四十像素上下，读者说的
- * 「思考跑到视野外面」就是这两次，且全部发生在过程组的组体里，主滚动框一次都没掉队。
- * 浏览器没有「元素出现了」这种事件，MutationObserver 又等于扫描，所以给这两族行挂一条 1 ms 的检测动画：
- * animationstart 就是元素第一次被渲染时的一次性通知，没有观察者、没有定时器，流式期间一个回调都不进
- */
 const dom_contract_1 = require("../../dom-contract");
 const fold_glide_1 = require("../fold/fold-glide");
+const scheduler_1 = require("../motion/scheduler");
 const follow_probe_styles_1 = require("./follow-probe-styles");
+const follow_step_1 = require("./follow-step");
 const reader_intent_1 = require("./reader-intent");
-// 离底不超过这么多像素就算已经贴到底，不再写一次位置；半像素的舍入不值得补一脚
-const BOTTOM_SLACK_PX = 2;
-// 读者滚得动位置的那几种动作：来了就算接管，位置从此归他
-const MARK_EVENTS = ["wheel", "keydown"];
-// 按下去本身不动位置的几种动作：只记下这一刻的位置，等下一次结构事件再判
-const PRESS_EVENTS = ["pointerdown", "touchstart"];
-// 装上这一处：挂上检测属性、接上两个事件通道，返回卸下的把手
+/**
+ * 主会话和过程组各自记住读者是否在看末尾，只在探针出现、尺寸变化、跟随属性恢复和开合收尾时请求追赶
+ */
 function installCallAppearFollow() {
-    const gateElement = typeof document === "undefined" ? null : document.documentElement;
-    if (gateElement === null)
-        return () => undefined;
-    // 已经自己动过手的滚动器：在它回到自己的底之前，我们不再替它补
-    const takenOverSet = new WeakSet();
-    // 按下去那一刻的位置，等下一次结构事件到来时看它有没有真的动过
-    const pressedTopMap = new WeakMap();
-    // 这一帧里要处理的滚动器：一次插入可能带出整棵子调用子树，父行与每个子行各响一次，它们要的是同一脚
-    const pendingScrollerSet = new Set();
-    let flushFrameId = 0;
-    // 这一行住在哪个滚动器里：过程组体优先，其次会话滚动框（详细与完全展开两档没有组体）
-    const scrollerOf = (row) => row.closest(dom_contract_1.PROCESS_BODY_SELECTOR)
-        ?? row.closest(dom_contract_1.CONVERSATION_SCROLL_SELECTOR);
-    // 补一次底。位置本来就到底时这里什么都不写，读那一次 scrollHeight 就是全部代价（强制布局，
-    // 本帧的布局早已结算过，实测 0.00 ms；真要补的那几次是 0.5～2.0 ms）
-    const followToBottom = (scroller) => {
-        if (!scroller.isConnected)
-            return;
-        // 按下时记的位置到这一刻还没动过，说明读者只是点开某一行看一眼，不算接管
-        const pressedTop = pressedTopMap.get(scroller);
-        if (pressedTop !== undefined) {
-            pressedTopMap.delete(scroller);
-            if (Math.abs(scroller.scrollTop - pressedTop) > 0.5)
-                takenOverSet.add(scroller);
+    const motionScope = scheduler_1.motion.createScope("follow", "layout");
+    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+    const portByScrollerMap = new Map();
+    const portByContentMap = new WeakMap();
+    const groupPortSet = new Set();
+    const pendingPortSet = new Set();
+    const pausedScrollerSet = new WeakSet();
+    const tick = ({ time, overloaded }) => {
+        const folding = (0, fold_glide_1.isFoldGlideBusy)();
+        for (const port of pendingPortSet) {
+            const { scroller, content } = port;
+            if (!content.isConnected || !port.following || document.hidden) {
+                pendingPortSet.delete(port);
+                continue;
+            }
+            // 开合期间布局还在变，收尾后从实际位置重新起步
+            if (folding) {
+                port.position = null;
+                continue;
+            }
+            if (scroller.clientHeight === 0 || scroller.closest(DISABLED_GROUP_SELECTOR)) {
+                pendingPortSet.delete(port);
+                continue;
+            }
+            const top = scroller.scrollTop;
+            const target = scroller.scrollHeight - scroller.clientHeight;
+            if (target - top <= 0.5) {
+                pendingPortSet.delete(port);
+                continue;
+            }
+            const previous = port.position;
+            if (reducedMotion.matches || overloaded || (previous !== null && time - port.lastFrame > 500)) {
+                scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" });
+                pendingPortSet.delete(port);
+                continue;
+            }
+            // scrollTop 会按设备像素取整。保留小数位置，避免高刷新率下每帧至少走 1 px
+            const position = previous ?? { top, velocity: 0 };
+            if (Math.abs(position.top - top) > 1)
+                position.top = top;
+            const elapsed = previous === null ? 0 : time - port.lastFrame;
+            port.lastFrame = time;
+            port.position = (0, follow_step_1.followStep)(position, target, elapsed);
+            // 首帧即接管原生 smooth，后续只向下写入，不回拉浏览器已滚过的位置
+            const landed = port.position.top >= target;
+            const nextTop = landed ? scroller.scrollHeight : Math.max(top, port.position.top);
+            scroller.scrollTo({ top: nextTop, behavior: "instant" });
+            if (landed)
+                pendingPortSet.delete(port);
         }
-        const behind = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
-        if (behind <= BOTTOM_SLACK_PX) {
-            takenOverSet.delete(scroller);
-            return;
-        }
-        if (takenOverSet.has(scroller))
-            return;
-        // 折叠的高度动画正在动，这一会儿位置归它管
-        if ((0, fold_glide_1.isFoldGlideBusy)())
-            return;
-        scroller.scrollTop = scroller.scrollHeight;
+        if (pendingPortSet.size > 0)
+            motionScope.schedule(tick);
     };
-    const flushPendingScrollers = () => {
-        flushFrameId = 0;
-        for (const scroller of pendingScrollerSet)
-            followToBottom(scroller);
-        pendingScrollerSet.clear();
+    const request = (port) => {
+        if (!port.following || pendingPortSet.has(port) || document.hidden)
+            return;
+        port.position = null;
+        pendingPortSet.add(port);
+        motionScope.schedule(tick);
+    };
+    const detach = (port) => {
+        pendingPortSet.delete(port);
+        portByScrollerMap.delete(port.scroller);
+        groupPortSet.delete(port);
+        portByContentMap.delete(port.content);
+        port.intentObserver?.disconnect();
+        sizes.unobserve(port.content);
+        sizes.unobserve(port.scroller);
+    };
+    const sizes = new ResizeObserver(entries => {
+        for (const entry of entries) {
+            const port = portByContentMap.get(entry.target) ?? portByScrollerMap.get(entry.target);
+            if (port === undefined)
+                continue;
+            if (!port.content.isConnected || !port.scroller.isConnected) {
+                detach(port);
+                continue;
+            }
+            request(port);
+        }
+    });
+    const watch = (content, appearing = false) => {
+        const group = content.matches(dom_contract_1.PROCESS_CONTENT_SELECTOR);
+        const scroller = group ? content.closest(dom_contract_1.PROCESS_BODY_SELECTOR)
+            : content.closest(dom_contract_1.CONVERSATION_SCROLL_SELECTOR) ?? content.parentElement;
+        if (scroller === null)
+            return null;
+        const previous = portByScrollerMap.get(scroller);
+        if (previous?.content === content)
+            return previous;
+        if (previous !== undefined)
+            detach(previous);
+        // 历史过程组可能有数百个，只监听当前运行中的组
+        if (group && !content.closest(dom_contract_1.PROCESS_GROUP_SELECTOR)?.querySelector(LIVE_TITLE_SELECTOR))
+            return null;
+        // 新过程开始后不再观察已结束的过程组，避免长会话里旧组一直参与滚动判定
+        for (const trackedPort of groupPortSet) {
+            if (!trackedPort.content.closest(dom_contract_1.PROCESS_GROUP_SELECTOR)?.querySelector(LIVE_TITLE_SELECTOR))
+                detach(trackedPort);
+        }
+        const overscrollFrame = group ? null : content.closest("[data-conversation-overscroll]");
+        // 探针信号晚于第一次排版，第一批思考可能已经撑满组体
+        const outerPinned = content.closest(dom_contract_1.FOLLOWING_TAIL_SELECTOR) !== null;
+        const newGroup = appearing && outerPinned && !pausedScrollerSet.has(scroller);
+        const following = group ? bottomGap(scroller) <= 1 || newGroup : outerPinned;
+        const port = {
+            content, scroller, following, position: null, lastFrame: 0, intentObserver: null,
+            lastTop: scroller.scrollTop,
+        };
+        // 发送新消息或点击回到底部时，原生跟随可以先于第一次 scroll 恢复
+        if (overscrollFrame !== null) {
+            port.intentObserver = new MutationObserver(() => {
+                if (!overscrollFrame.hasAttribute(dom_contract_1.FOLLOWING_TAIL_ATTRIBUTE))
+                    return;
+                port.following = true;
+                request(port);
+            });
+            port.intentObserver.observe(overscrollFrame, { attributeFilter: [dom_contract_1.FOLLOWING_TAIL_ATTRIBUTE] });
+        }
+        if (group)
+            groupPortSet.add(port);
+        portByScrollerMap.set(scroller, port);
+        portByContentMap.set(content, port);
+        sizes.observe(content);
+        sizes.observe(scroller);
+        return port;
     };
     const onAppear = (event) => {
-        if (!(event instanceof AnimationEvent) || event.animationName !== follow_probe_styles_1.APPEAR_PROBE_NAME)
+        if (event.animationName !== follow_probe_styles_1.APPEAR_PROBE_NAME || !(event.target instanceof HTMLElement))
             return;
-        const row = event.target;
-        if (!(row instanceof Element))
+        const content = event.target.closest(dom_contract_1.CHAT_FLOW_SELECTOR);
+        if (content === null)
             return;
-        const scroller = scrollerOf(row);
-        if (scroller === null)
-            return;
-        pendingScrollerSet.add(scroller);
-        if (flushFrameId !== 0)
-            return;
-        flushFrameId = window.requestAnimationFrame(flushPendingScrollers);
+        const port = watch(content, true);
+        if (port !== null)
+            request(port);
     };
-    const onIntentMark = (event) => {
-        if (!(0, reader_intent_1.isReaderScrollIntent)(event))
+    // 回到底部的 scroll 事件立即解除暂停，不等下一次内容增长才检查距离
+    const onScroll = (event) => {
+        if (!(event.target instanceof HTMLElement))
             return;
-        const scroller = event.target instanceof Element ? scrollerOf(event.target) : null;
-        if (scroller === null)
+        const port = portByScrollerMap.get(event.target);
+        if (port === undefined || port.scroller.clientHeight === 0)
             return;
-        takenOverSet.add(scroller);
-        pressedTopMap.delete(scroller);
+        const top = port.scroller.scrollTop;
+        const movedUp = top < port.lastTop - 1;
+        port.lastTop = top;
+        if (bottomGap(port.scroller) <= 1) {
+            port.following = true;
+            return;
+        }
+        // 拖动滚动条、定位历史消息和查找结果也可能没有 wheel 事件
+        if (movedUp && !(0, fold_glide_1.isFoldGlideBusy)() && !pendingPortSet.has(port))
+            port.following = false;
     };
-    const onIntentPress = (event) => {
-        if (!(0, reader_intent_1.isReaderScrollIntent)(event))
+    const onIntent = (event) => {
+        if (!(0, reader_intent_1.isReaderScrollIntent)(event) || !(event.target instanceof Element))
             return;
-        const scroller = event.target instanceof Element ? scrollerOf(event.target) : null;
-        if (scroller === null)
+        if (event instanceof WheelEvent && (event.ctrlKey || event.deltaY === 0))
             return;
-        pressedTopMap.set(scroller, scroller.scrollTop);
+        if (event.target.closest('input,textarea,[contenteditable="true"]'))
+            return;
+        const target = event.target;
+        const innerBody = target.closest(dom_contract_1.PROCESS_BODY_SELECTOR);
+        if (innerBody !== null && !portByScrollerMap.has(innerBody))
+            pausedScrollerSet.add(innerBody);
+        const upward = event instanceof WheelEvent ? event.deltaY < 0
+            : event instanceof KeyboardEvent && ["ArrowUp", "PageUp", "Home"].includes(event.key);
+        for (const port of portByScrollerMap.values()) {
+            const { scroller } = port;
+            if (!scroller.contains(target) && !(event instanceof KeyboardEvent && target === document.body))
+                continue;
+            if (scroller.clientHeight === 0 || scroller.scrollHeight <= scroller.clientHeight)
+                continue;
+            // 组体还能向上滚时，滚轮只交给组体，外层会话保留自己的跟随状态
+            if (innerBody !== null && innerBody !== scroller && innerBody.scrollTop > 0 && upward)
+                continue;
+            if (event.type === "pointerdown") {
+                if (target !== scroller || !(event instanceof PointerEvent))
+                    continue;
+                const left = scroller.getBoundingClientRect().left + scroller.clientLeft;
+                if (event.clientX >= left && event.clientX < left + scroller.clientWidth)
+                    continue;
+            }
+            if (!upward && bottomGap(scroller) <= 1 && event.type !== "pointerdown" && event.type !== "touchmove")
+                continue;
+            port.following = false;
+            pendingPortSet.delete(port);
+        }
     };
-    gateElement.setAttribute(follow_probe_styles_1.APPEAR_ATTRIBUTE, "");
+    const afterFold = (control) => {
+        for (const port of portByScrollerMap.values()) {
+            const controlsBody = port.scroller.id !== "" && control.getAttribute("aria-controls") === port.scroller.id;
+            if (port.scroller.contains(control) || controlsBody)
+                request(port);
+        }
+    };
+    const intentEventTypeList = ["wheel", "keydown", "pointerdown", "touchmove"];
     document.addEventListener("animationstart", onAppear, true);
-    for (const eventType of MARK_EVENTS)
-        document.addEventListener(eventType, onIntentMark, { capture: true, passive: true });
-    for (const eventType of PRESS_EVENTS)
-        document.addEventListener(eventType, onIntentPress, { capture: true, passive: true });
-    return () => {
-        if (flushFrameId !== 0)
-            window.cancelAnimationFrame(flushFrameId);
-        flushFrameId = 0;
-        pendingScrollerSet.clear();
+    document.addEventListener("scroll", onScroll, true);
+    for (const type of intentEventTypeList)
+        document.addEventListener(type, onIntent, { capture: true, passive: true });
+    document.documentElement.setAttribute(follow_probe_styles_1.APPEAR_ATTRIBUTE, "");
+    for (const content of document.querySelectorAll(dom_contract_1.CHAT_FLOW_SELECTOR))
+        watch(content);
+    const dispose = () => {
+        motionScope.dispose();
+        sizes.disconnect();
+        pendingPortSet.clear();
+        for (const port of portByScrollerMap.values())
+            port.intentObserver?.disconnect();
+        portByScrollerMap.clear();
+        groupPortSet.clear();
         document.removeEventListener("animationstart", onAppear, true);
-        for (const eventType of MARK_EVENTS)
-            document.removeEventListener(eventType, onIntentMark, true);
-        for (const eventType of PRESS_EVENTS)
-            document.removeEventListener(eventType, onIntentPress, true);
-        gateElement.removeAttribute(follow_probe_styles_1.APPEAR_ATTRIBUTE);
+        document.removeEventListener("scroll", onScroll, true);
+        for (const type of intentEventTypeList)
+            document.removeEventListener(type, onIntent, true);
+        document.documentElement.removeAttribute(follow_probe_styles_1.APPEAR_ATTRIBUTE);
     };
+    return { afterFold, dispose };
+}
+const DISABLED_GROUP_SELECTOR = "[hidden], [" + dom_contract_1.PROCESS_EXPANDED_MODE_ATTRIBUTE + "]";
+const LIVE_TITLE_SELECTOR = "button[data-process-activity] " + dom_contract_1.SHIMMER_SELECTOR;
+function bottomGap(scroller) {
+    return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
 }
     };
 
     __registry["chat/fold/fold-glide.js"] = function (module, exports, require) {
 "use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.ROLLING_ATTRIBUTE = void 0;
+exports.isFoldGlideBusy = isFoldGlideBusy;
+exports.installFoldGlide = installFoldGlide;
 /**
  * 折叠时用高度动画把下方内容推开。dsh 收起时把展开体整个卸掉，CSS 拿不到可过渡的旧值，只能拦下点击去压真身的高度：
  * 真身留在原位、还是展开态，压到底再把点击还给 React，收起态接上来时不会跳
@@ -4487,10 +5297,7 @@ function installCallAppearFollow() {
  * 过程组压组根、不压组体，组体自己带滚动条，dsh 的跟随正盯着它
  * 动画按读者看得见的那一段与视口外的那一截分两段跑，速度才不随内容长短变；主线程卡住的那几帧不算进动画时间
  */
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.ROLLING_ATTRIBUTE = void 0;
-exports.isFoldGlideBusy = isFoldGlideBusy;
-exports.installFoldGlide = installFoldGlide;
+const scheduler_1 = require("../motion/scheduler");
 const dom_contract_1 = require("../../dom-contract");
 const follow_tail_1 = require("../follow/follow-tail");
 const programmatic_toggle_1 = require("./programmatic-toggle");
@@ -4543,12 +5350,18 @@ function isFoldGlideBusy() {
 const markFoldBusy = () => {
     foldBusyUntil = performance.now() + ROLL_MS + FOLD_BUSY_GRACE_MS;
 };
-// 装上折叠时推开下方内容的高度动画，读者点击与程序行串行派发的自动点击都会补；返回值是卸载函数
-function installFoldGlide() {
+// 装上折叠时推开下方内容的高度动画，读者点击与程序行串行派发的自动点击都会补
+// afterFold 返回 true 时由输出跟随接管收尾，否则保留原来的贴底恢复
+function installFoldGlide(afterFold) {
+    const motionScope = scheduler_1.motion.createScope("fold-glide", "interaction");
     if (typeof document === "undefined" || document.body === null)
         return () => {
         };
     let intent = null;
+    let expiryTimer = 0;
+    let unloaded = false;
+    // 卸载时要把还没确认收尾的回调一起跑完
+    const pendingCleanupSet = new Set();
     // 收起动画正在跑：这两百毫秒里不接受新的点击，免得两次折叠叠在一起
     let shutting = false;
     // 正在把拦下来的那次点击原样交还给 React，那一次不该再被拦
@@ -4618,7 +5431,8 @@ function installFoldGlide() {
      * 收尾晚于点击两百毫秒，读者随时可能在中间接管滚动，而接管的判据只能从事件上取。
      * 落在输入区里的指针与按键不算，那时读者在打字，不是在滚动
      */
-    const watchFold = (atBottom) => {
+    const watchFold = (control) => {
+        const atBottom = controlAtBottom(control);
         let moved = false;
         const note = (event) => {
             if ((0, reader_intent_1.isReaderScrollIntent)(event))
@@ -4633,7 +5447,7 @@ function installFoldGlide() {
                 document.removeEventListener(type, note, true);
         };
         window.setTimeout(stop, FOLD_WATCH_TTL_MS);
-        return { atBottom, moved: () => moved, stop };
+        return { control, atBottom, moved: () => moved, stop };
     };
     // 把拦下来的那次点击原样交给 React。重放期间不再拦，也不再起收起动画
     const replay = (control) => {
@@ -4646,20 +5460,15 @@ function installFoldGlide() {
             replaying = false;
         }
     };
-    /**
-     * 折叠收尾：开始那一刻贴着底部的读者，收尾时把滚动位置交还给 dsh 的跟随
-     *
-     * 折叠是一次量级很大的高度变化，dsh 的跟随会被一次「像读者移动、又没到底」的滚动关掉，
-     * 它自己那个「回到底部」按钮是唯一的重开入口。这里只判这一次交还算不算数，怎么交还在 follow-tail.ts
-     */
+    // 输出跟随接管时由它分别处理会话和组体，关闭时保留原有的贴底恢复
     const handBackFollow = (watch) => {
-        if (!watch.atBottom) {
+        if (unloaded || !watch.control.isConnected || watch.moved() || afterFold?.(watch.control) || !watch.atBottom) {
             watch.stop();
             return;
         }
         (0, follow_tail_1.ensureFollowTail)({
             // 读者中途自己动了手，这一次交还就作废
-            stillWanted: () => !watch.moved(),
+            stillWanted: () => !unloaded && watch.control.isConnected && !watch.moved(),
             onSettled: () => {
                 watch.stop();
             },
@@ -4698,7 +5507,7 @@ function installFoldGlide() {
             const rawTime = roll.currentTime;
             return typeof rawTime === "number" ? rawTime : 0;
         };
-        const checkFrameGap = (now) => {
+        const checkFrameGap = ({ time: now }) => {
             if (roll.playState !== "running")
                 return;
             const gap = lastFrameAt === 0 ? 0 : now - lastFrameAt;
@@ -4715,9 +5524,9 @@ function installFoldGlide() {
             }
             lastFrameAt = now;
             lastTime = readCurrentTime();
-            requestAnimationFrame(checkFrameGap);
+            motionScope.schedule(checkFrameGap, "update");
         };
-        requestAnimationFrame(checkFrameGap);
+        motionScope.schedule(checkFrameGap, "update");
     };
     /**
      * 等 React 把这次折叠落到 DOM 上，再撤掉动画与内联样式
@@ -4727,11 +5536,13 @@ function installFoldGlide() {
      * 说明这次点击确实没有折叠，只好撤回原样
      */
     const confirmCollapsed = (settled, done, attempt = 0) => {
-        if (settled() || attempt >= SHUT_CONFIRM_FRAMES) {
+        if (unloaded || settled() || attempt >= SHUT_CONFIRM_FRAMES) {
             done();
             return;
         }
-        requestAnimationFrame(() => {
+        pendingCleanupSet.add(done);
+        motionScope.schedule(() => {
+            pendingCleanupSet.delete(done);
             confirmCollapsed(settled, done, attempt + 1);
         });
     };
@@ -4822,32 +5633,24 @@ function installFoldGlide() {
     // 把排到的那次展开意图落到动画上
     const applyPendingOpen = () => {
         const pendingIntent = intent;
-        intent = null;
-        pendingIntentUntil = 0;
         if (pendingIntent === null)
             return;
-        const watch = pendingIntent.watch;
-        // 这一条路上没有动画，收尾就是把监听撤掉
-        if (Date.now() - pendingIntent.takenAt > INTENT_TTL_MS || reduceMotion()) {
+        const { groupRoot, groupBody, control, watch, takenAt, collapsedHeight } = pendingIntent;
+        const body = groupBody ?? expandedBodyOf(control);
+        const expired = Date.now() - takenAt >= INTENT_TTL_MS;
+        // 同一控件可能先换图标，后挂正文
+        if (!expired && (body === null || body.hasAttribute("hidden")))
+            return;
+        observer.disconnect();
+        window.clearTimeout(expiryTimer);
+        intent = null;
+        pendingIntentUntil = 0;
+        if (expired || body === null || reduceMotion()) {
             watch.stop();
             return;
         }
-        // 过程组：压组根，不压组体，组体自己带滚动条，dsh 的跟随正盯着它
-        if (pendingIntent.groupRoot !== null && pendingIntent.groupBody !== null) {
-            if (pendingIntent.groupBody.hasAttribute("hidden")) {
-                watch.stop();
-                return;
-            }
-            settleAfterFold(watch, rollOpen(pendingIntent.groupRoot, pendingIntent.collapsedHeight));
-            return;
-        }
-        const body = expandedBodyOf(pendingIntent.control);
-        if (body === null) {
-            watch.stop();
-            return;
-        }
-        // DisclosureRow：展开体是普通块级，压多少露出多少
-        settleAfterFold(watch, rollOpen(body, 0));
+        // 组体有自己的滚动条，过程组压组根，普通行压展开体
+        settleAfterFold(watch, rollOpen(groupRoot ?? body, collapsedHeight));
     };
     const onClick = (event) => {
         // 自己重放的那一次直接放行，交给 React
@@ -4878,6 +5681,8 @@ function installFoldGlide() {
             return;
         }
         // 上一轮展开方向的等待作废，它挂着的意图监听要跟着撤掉
+        observer.disconnect();
+        window.clearTimeout(expiryTimer);
         intent?.watch.stop();
         intent = null;
         pendingIntentUntil = 0;
@@ -4903,9 +5708,15 @@ function installFoldGlide() {
                 groupBody,
                 groupRoot,
                 collapsedHeight: groupRoot?.getBoundingClientRect().height ?? 0,
-                watch: watchFold(controlAtBottom(control)),
+                watch: watchFold(control),
                 takenAt: Date.now(),
             };
+            const watchRoot = groupRoot ?? control.closest(dom_contract_1.DISCLOSURE_HEADER_SELECTOR)?.parentElement
+                ?? control.closest(dom_contract_1.CHAT_FLOW_SELECTOR) ?? control;
+            observer.observe(watchRoot, {
+                childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"],
+            });
+            expiryTimer = window.setTimeout(applyPendingOpen, INTENT_TTL_MS + 1);
             pendingIntentUntil = performance.now() + INTENT_TTL_MS;
             return;
         }
@@ -4915,7 +5726,7 @@ function installFoldGlide() {
         event.stopPropagation();
         event.preventDefault();
         shutting = true;
-        const watch = watchFold(controlAtBottom(control));
+        const watch = watchFold(control);
         const collapsed = groupBody !== null
             ? () => groupBody.hasAttribute("hidden")
             : () => !body.isConnected;
@@ -4932,10 +5743,13 @@ function installFoldGlide() {
     };
     const observer = new MutationObserver(applyPendingOpen);
     document.addEventListener("click", onClick, true);
-    // hidden 也要观察：过程组的开合是 setAttribute("hidden", "until-found")，只有属性变化，
-    // 不带 attributeFilter 就收不到。别处的 hidden 切换多在 intent 为 null 时到达，直接返回，成本可以忽略
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
     return () => {
+        unloaded = true;
+        for (const cleanup of pendingCleanupSet)
+            cleanup();
+        pendingCleanupSet.clear();
+        motionScope.dispose();
+        window.clearTimeout(expiryTimer);
         document.removeEventListener("click", onClick, true);
         observer.disconnect();
         intent?.watch.stop();
@@ -5044,8 +5858,6 @@ exports.isReaderScrollIntent = isReaderScrollIntent;
  *
  * 判据只有一条：读者是不是自己动了手。落在输入区里不算，那是读者在打字；按键里只有会滚动视口的那几个算，
  * 其余是打字与编辑。
- * 它当年由三处共用，跟随那两块删掉之后只剩折叠收尾一处。判据仍留在这里，不并回调用点：它认的那组滚动键
- * 与 dsh 自己的一致，与谁在调无关
  */
 const dom_contract_1 = require("../../dom-contract");
 // 落在输入区里、或是与滚动无关的按键时为假
@@ -5075,16 +5887,15 @@ const dom_contract_1 = require("../../dom-contract");
 exports.APPEAR_ATTRIBUTE = "data-dsh-chat-ux-follow";
 // 检测动画的名字，监听那一侧按它过滤 animationstart
 exports.APPEAR_PROBE_NAME = "dsh-chat-ux-appear";
-// 检测规则：工具调用行（含 run_code 里派发出去的子调用）与思考行
+// 检测主聊天列挂载、工具调用行和思考行出现
 exports.FOLLOW_PROBE_CSS = `
-/* 这两族行第一次被渲染时各响一次 animationstart，那是浏览器的「这个元素出现了」通知，不是轮询也不是
-   观察者；监听那一头在 call-appeared.ts，它把所在的滚动器补到底，然后静静等着下一次。
-   两帧之间画面上没有任何变化，所以这条规则只花一次动画对象 */
+/* 探针是挂载信号，减少动效时也必须保留 */
 @keyframes ${exports.APPEAR_PROBE_NAME} {
   from { opacity: 1; }
   to { opacity: 1; }
 }
 
+[${exports.APPEAR_ATTRIBUTE}] ${dom_contract_1.CHAT_FLOW_SELECTOR}:not(${dom_contract_1.PROCESS_CONTENT_SELECTOR}),
 [${exports.APPEAR_ATTRIBUTE}] ${dom_contract_1.CHAT_FLOW_SELECTOR} ${dom_contract_1.CALL_ROW_SELECTOR},
 [${exports.APPEAR_ATTRIBUTE}] ${dom_contract_1.CHAT_FLOW_SELECTOR} ${dom_contract_1.THINK_ROW_SELECTOR} {
   animation: ${exports.APPEAR_PROBE_NAME} 1ms linear;
@@ -5092,8 +5903,39 @@ exports.FOLLOW_PROBE_CSS = `
 `;
     };
 
+    __registry["chat/follow/follow-step.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.followStep = followStep;
+/** 临界阻尼的解析解。换行只改变目标，保留上帧的位置和速度（px/ms） */
+function followStep(position, target, elapsed) {
+    const distance = Math.min(target - position.top, MAX_TRAIL_PX);
+    if (distance <= SNAP_PX)
+        return { top: target, velocity: 0 };
+    const time = Math.min(64, Math.max(0, elapsed));
+    const decay = Math.exp(-time / RESPONSE_MS);
+    // 目标突然缩短时限制入射速度，保证单调贴底
+    const velocity = Math.min(position.velocity, distance / RESPONSE_MS);
+    const accelerationTerm = distance / RESPONSE_MS - velocity;
+    const remaining = (distance + accelerationTerm * time) * decay;
+    if (remaining <= SNAP_PX)
+        return { top: target, velocity: 0 };
+    return {
+        top: target - remaining,
+        velocity: (velocity + accelerationTerm * time / RESPONSE_MS) * decay,
+    };
+}
+// 普通换行约 250 ms 贴底，长工具块先跳过超出 240 px 的部分
+const RESPONSE_MS = 44;
+const SNAP_PX = 0.5;
+const MAX_TRAIL_PX = 240;
+    };
+
     __registry["chat/fold/fold-observers.js"] = function (module, exports, require) {
 "use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.LIVE_DETAIL_ATTRIBUTE = void 0;
+exports.createFoldWatch = createFoldWatch;
 /**
  * 「自动开合」那三块的观察者：思考行、过程组与程序行共用同一份。
  *
@@ -5103,9 +5945,7 @@ exports.FOLLOW_PROBE_CSS = `
  * 这里不替三块判断该不该动手，只回答「这一批变化碰到了谁」。认元素从 record 里拿引用、不回头查文档：
  * closest 只是几层祖先的事，querySelectorAll 要遍历整篇文档，同样的活差着一个量级
  */
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.LIVE_DETAIL_ATTRIBUTE = void 0;
-exports.createFoldWatch = createFoldWatch;
+const scheduler_1 = require("../motion/scheduler");
 const dom_contract_1 = require("../../dom-contract");
 /**
  * 组根上的标记：这个组的组头此刻带着实时细节（标准或详细两档，且这一段过程还没结束）。
@@ -5114,21 +5954,33 @@ const dom_contract_1 = require("../../dom-contract");
 exports.LIVE_DETAIL_ATTRIBUTE = "data-chat-ux-live-detail";
 /**
  * 装上三块共用的观察者。sync 每帧最多跑一次，拿到的是这一批变化碰到的行、组与程序行
- *
- * @param sync - 把给到的这些行、组与程序行各自拉到当前阶段该有的样子
- * @returns 卸载函数
  */
 function createFoldWatch(sync) {
     // 这一批变化碰到的行、组与程序行
     const touchedRows = new Set();
     const touchedGroups = new Set();
     const touchedPrograms = new Set();
-    // 这一帧里文字变过、但组头还没挂上替代标签的组。每帧清空：下一帧的第一次变化照样算数
-    const labelPendingGroups = new Set();
-    // 是否已经排了一次收敛
-    let syncQueued = false;
-    // 卸下之后，已经排上的那一帧不必再跑
-    let disposed = false;
+    const motionScope = scheduler_1.motion.createScope("auto-fold", "layout");
+    const flushTouched = () => {
+        for (const group of touchedGroups)
+            watchGroupTitle(group);
+        const rowList = [...touchedRows];
+        const groupList = [...touchedGroups];
+        const programList = [...touchedPrograms];
+        touchedRows.clear();
+        touchedGroups.clear();
+        touchedPrograms.clear();
+        sync(rowList, groupList, programList);
+    };
+    // 只有组头实时细节需要逐字变化，正文和思考内容只看结构和阶段
+    const observedHeaderSet = new WeakSet();
+    const watchGroupTitle = (group) => {
+        const header = group.querySelector("button[data-process-activity]");
+        if (header === null || observedHeaderSet.has(header))
+            return;
+        observedHeaderSet.add(header);
+        observer.observe(header, { subtree: true, characterData: true, childList: true });
+    };
     const observer = new MutationObserver((records) => {
         const knownRowCount = touchedRows.size;
         const knownGroupCount = touchedGroups.size;
@@ -5137,6 +5989,9 @@ function createFoldWatch(sync) {
             // 本插件自己写上去的标记不算数：它们一变，三块的结论一分都不变
             const attributeName = record.attributeName;
             if (attributeName !== null && attributeName.startsWith(OWN_ATTRIBUTE_PREFIX))
+                continue;
+            if (record.type === "childList" && !hasElement(record.addedNodes)
+                && !(record.target instanceof Element && record.target.closest("button[data-process-activity]")))
                 continue;
             // 变化落在哪个节点上，就顺着它往上找一次，行、组与程序行一次问出来
             const target = record.target;
@@ -5152,16 +6007,9 @@ function createFoldWatch(sync) {
             if (record.type === "characterData") {
                 if (group === null || group.hasAttribute(exports.LIVE_DETAIL_ATTRIBUTE))
                     continue;
-                if (labelPendingGroups.has(group))
-                    continue;
-                labelPendingGroups.add(group);
                 touchedGroups.add(group);
                 continue;
             }
-            // 纯文本节点的增删翻不了任何一行：阶段与开合都是属性，而新挂上来的行与组在 addedNodes 里。
-            // 流式逐字追加正好全是纯文本节点，这一条把它们整批挡在 closest 之外
-            if (record.type === "childList" && !hasElement(record.addedNodes))
-                continue;
             if (row !== null)
                 touchedRows.add(row);
             if (group !== null)
@@ -5194,38 +6042,23 @@ function createFoldWatch(sync) {
             && touchedGroups.size === knownGroupCount
             && touchedPrograms.size === knownProgramCount)
             return;
-        if (syncQueued)
-            return;
-        syncQueued = true;
-        requestAnimationFrame(() => {
-            syncQueued = false;
-            if (disposed)
-                return;
-            const rows = [...touchedRows];
-            const groups = [...touchedGroups];
-            const programs = [...touchedPrograms];
-            touchedRows.clear();
-            touchedGroups.clear();
-            touchedPrograms.clear();
-            labelPendingGroups.clear();
-            sync(rows, groups, programs);
-        });
+        motionScope.schedule(flushTouched);
     });
+    for (const group of document.querySelectorAll(dom_contract_1.PROCESS_GROUP_SELECTOR))
+        watchGroupTitle(group);
     observer.observe(document.body ?? document.documentElement, {
         subtree: true,
         childList: true,
         attributes: true,
         // 只盯会改变某一行、某个组或某个程序行阶段的那几个属性名
         attributeFilter: WATCHED_ATTRIBUTES,
-        characterData: true,
     });
     return () => {
-        disposed = true;
+        motionScope.dispose();
         observer.disconnect();
         touchedRows.clear();
         touchedGroups.clear();
         touchedPrograms.clear();
-        labelPendingGroups.clear();
     };
 }
 // 认行、认组与认程序行一次问出来：三块的锚点在同一条祖先链上，分三次 closest 就是三趟
@@ -5704,6 +6537,7 @@ exports.installSendFlight = installSendFlight;
  *
  * 回显行必须在起飞那一帧绘制前藏住；后台标签页 rAF 会停，所以另设兜底定时器保证消息一定被放出来。
  */
+const scheduler_1 = require("../motion/scheduler");
 const dom_contract_1 = require("../../dom-contract");
 const send_morph_1 = require("./send-morph");
 /** 挂在回显行上的标记：有它，那一行就先藏着。规则在 `send-flight-styles.ts`，两边必须一字不差。 */
@@ -5737,6 +6571,7 @@ function installSendFlight(readEnabled) {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches)
         return () => {
         };
+    const motionScope = scheduler_1.motion.createScope("send-flight", "interaction");
     /** 最近一次抓到的草稿起点。 */
     let origin = null;
     /** 已经认过的回显行。安装时先把页面里躺着的那些认下来——恢复会话时它们也在。 */
@@ -5830,7 +6665,7 @@ function installSendFlight(readEnabled) {
         }
         activeFlight.morph.compact(u);
         followTarget(activeFlight);
-        requestAnimationFrame(tick);
+        motionScope.schedule(tick, "update");
     };
     /** 起一段飞行：把落点、采样、字层与动画补上，然后起跑。 */
     const startFlight = (echo, draft) => {
@@ -5869,7 +6704,7 @@ function installSendFlight(readEnabled) {
         };
         rowWatcher.observe(document.body, { childList: true, subtree: true });
         rescue = window.setTimeout(settle, send_morph_1.FLIGHT_MS + RESCUE_MARGIN_MS);
-        requestAnimationFrame(tick);
+        motionScope.schedule(tick, "update");
         // 落定交给位移那条动画自己。连发时 `flight` 已经换成新的一段，旧的那一轮比对不上、自然不落。
         morph.finished.then(() => {
             if (flight?.morph === morph)
@@ -5958,6 +6793,7 @@ function installSendFlight(readEnabled) {
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('click', onClick, true);
     return () => {
+        motionScope.dispose();
         document.removeEventListener('keydown', onKeyDown, true);
         document.removeEventListener('click', onClick, true);
         releaseHold();
@@ -7543,6 +8379,7 @@ const CONTEXT_PIE_FIELD = "contextPie";
 const COMPOSER_GLASS_FIELD = "composerGlass";
 const LIVE_DIFF_FIELD = "liveDiff";
 const FOLLOW_FIELD = "followOnAppear";
+const TOKEN_FADE_FIELD = "tokenFade";
 const SEND_FLIGHT_FIELD = "sendFlight";
 // 通知这一行管两个字段：读者动手时的提问/审批，与任务结束。控件只有一个，
 // 改动时两个字段一起写，于是「关掉通知」是一下子关掉两条通道
@@ -7554,9 +8391,8 @@ const ZH_COPY = {
     autoFoldHint: "思考时思考行自己展开、思考结束就收起；工具调用开始时过程组自己打开、这一段跑完再收起。"
         + "run_code 程序跑起来后，程序行自己展开，成功跑完再收起，出错或中断时保持展开。"
         + "你自己动手折叠过的，它不再打扰。",
-    followLabel: "工具行跟随",
-    followHint: "工具调用和新出现的思考行一到，滚动条就自己跟到底，新内容不会落到看不见的地方。"
-        + "你自己往上翻的时候它一概不动，回到最下面又接着跟。",
+    followLabel: "输出跟随",
+    followHint: "思考、回复和工具输出增长时平滑跟到末尾，展开或收起后也会补跟。往上翻时暂停，回到底部继续。",
     caretLabel: "光标动效",
     caretHint: "输入光标滑到新位置，而不是直接跳过去。「移动时」只在方向键、点击这类明确移动时滑动，"
         + "打字瞬时；「无论何时」连打字也一起滑。关掉就用浏览器原本的光标。",
@@ -7575,6 +8411,8 @@ const ZH_COPY = {
     liveDiffLabel: "实时改动行数",
     liveDiffHint: "直接调用写入或编辑时，行尾那两个 +n -m 在内容还在流进来时就开始长，不必等整段写完才一起跳出来。"
         + "数字一变，变了的那一位会像读数那样在原地弹到新值。",
+    tokenFadeLabel: "Token 淡入",
+    tokenFadeHint: "回复正文和展开的思考内容逐字淡入。会话平均输出速度超过 170 tok/s 时暂停淡入。代码、表格和工具输出直接显示。",
     sendFlightLabel: "发送气泡形变",
     sendFlightHint: "发出之后，一块与输入框同形同色的方块从输入框上沿升起，带在里面的就是刚发的那句话，一边收窄一边折行、"
         + "换成气泡的颜色，落成落点那条气泡。关掉就回到 dsh 原来的样子。",
@@ -7599,10 +8437,8 @@ const EN_COPY = {
         + "tool call starts and folds when that stretch ends; a run_code program row opens while the program runs "
         + "and folds once it succeeds, staying open if it errors or is stopped. "
         + "Anything you folded yourself is left alone.",
-    followLabel: "Follow new rows",
-    followHint: "When a tool call or a new reasoning row arrives, the scroll follows to the bottom so nothing lands "
-        + "out of sight. While you scroll up yourself it keeps still, and picks up again once you are back at "
-        + "the bottom.",
+    followLabel: "Follow output",
+    followHint: "Smoothly follow replies, reasoning and tool output through expansion and collapse. Scroll up to pause and return to the bottom to resume.",
     caretLabel: "Caret motion",
     caretHint: `The text cursor slides to its new position instead of jumping. "On move" animates deliberate moves — arrow `
         + `keys, clicks — and leaves typing instant; "On typing" animates typing too. Off keeps the browser's own cursor.`,
@@ -7625,6 +8461,8 @@ const EN_COPY = {
     liveDiffHint: "When you write or edit a file directly, the +n -m at the end of the row starts growing while the content "
         + "is still streaming, instead of appearing only once it finishes. A digit that changes pops to its new value "
         + "the way the readouts do.",
+    tokenFadeLabel: "Token fade-in",
+    tokenFadeHint: "Fade in replies and expanded reasoning character by character. Pauses when the session average exceeds 170 tok/s. Code, tables and tool output appear immediately.",
     sendFlightLabel: "Send bubble morph",
     sendFlightHint: "Once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed. "
         + "It narrows and re-wraps as it goes, then turns into the colour of the bubble it lands on. "
@@ -7669,6 +8507,7 @@ function ChatUxConfigCard({ scope, locale, view }) {
     const liveDiffOn = storedLiveDiff(snapshot.value);
     const caretMode = storedCaret(snapshot.value);
     const sendFlightOn = storedSendFlight(snapshot.value);
+    const tokenFadeOn = storedTokenFade(snapshot.value);
     const notifyMode = storedNotify(snapshot.value);
     const unavailable = snapshot.status === "unavailable";
     const readOnly = snapshot.writable === false;
@@ -7732,7 +8571,7 @@ function ChatUxConfigCard({ scope, locale, view }) {
     // indented 只给子开关用：缩进一格、左边挂一条竖线，读起来属于上面那一行。
     // 通知那一行是个例外：一个控件管两个字段（见 writeNotify），所以覆盖徽标与重置都看那两个
     const rowChrome = (field, label, hint, control, indented = false, overridden = userLayerHasField(snapshot.user, field), onReset = () => void resetField(field)) => ((0, jsx_runtime_1.jsxs)("div", { className: indented ? config_card_styles_1.CARD_CLASS.row + " " + config_card_styles_1.CARD_CLASS.childRow : config_card_styles_1.CARD_CLASS.row, children: [(0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.rowText, children: [(0, jsx_runtime_1.jsx)("div", { className: config_card_styles_1.CARD_CLASS.labelLine, children: (0, jsx_runtime_1.jsx)("span", { className: config_card_styles_1.CARD_CLASS.label, children: label }) }), (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.hint, children: hint })] }), overridden && ((0, jsx_runtime_1.jsxs)("span", { className: config_card_styles_1.CARD_CLASS.badges, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Tag, { tone: "neutral", children: copy.overridden }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: config_card_styles_1.CARD_CLASS.reset, disabled: controlsDisabled, onClick: onReset, children: copy.reset })] })), control] }));
-    return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.form, "data-plugin-config-form": "dsh-chat-ux", children: [readOnly && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.readOnly }), rowChrome(AUTO_FOLD_FIELD, copy.autoFoldLabel, copy.autoFoldHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: autoFoldOn, disabled: controlsDisabled, label: copy.autoFoldLabel, onChange: (next) => void writeField(AUTO_FOLD_FIELD, next, storedAutoFold) }))), rowChrome(FOLLOW_FIELD, copy.followLabel, copy.followHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: followOn, disabled: controlsDisabled, label: copy.followLabel, onChange: (next) => void writeField(FOLLOW_FIELD, next, storedFollow) }))), rowChrome(CARET_FIELD, copy.caretLabel, copy.caretHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-caret", value: caretMode, options: caretOptionList, onChange: (next) => void writeField(CARET_FIELD, next, storedCaret), label: copy.caretLabel, disabled: controlsDisabled, className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(NOTIFY_FIELD, copy.notifyLabel, copy.notifyHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-notify", value: notifyMode, options: notifyOptionList, onChange: (next) => void writeNotify(next), label: copy.notifyLabel, disabled: controlsDisabled, className: config_card_styles_1.CARD_CLASS.segment })), false, userLayerHasField(snapshot.user, NOTIFY_FIELD) || userLayerHasField(snapshot.user, NOTIFY_DONE_FIELD), () => void resetNotify()), rowChrome(HIT_REEL_FIELD, copy.reelLabel, copy.reelHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: reelOn, disabled: controlsDisabled, label: copy.reelLabel, onChange: (next) => void writeField(HIT_REEL_FIELD, next, storedHitReel) }))), rowChrome(CONTEXT_PIE_FIELD, copy.pieLabel, copy.pieHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: pieOn, disabled: controlsDisabled, label: copy.pieLabel, onChange: (next) => void writeField(CONTEXT_PIE_FIELD, next, storedContextPie) }))), rowChrome(COMPOSER_GLASS_FIELD, copy.glassLabel, copy.glassHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: glassOn, disabled: controlsDisabled, label: copy.glassLabel, onChange: (next) => void writeField(COMPOSER_GLASS_FIELD, next, storedGlass) }))), rowChrome(LIVE_DIFF_FIELD, copy.liveDiffLabel, copy.liveDiffHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: liveDiffOn, disabled: controlsDisabled, label: copy.liveDiffLabel, onChange: (next) => void writeField(LIVE_DIFF_FIELD, next, storedLiveDiff) }))), rowChrome(SEND_FLIGHT_FIELD, copy.sendFlightLabel, copy.sendFlightHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: sendFlightOn, disabled: controlsDisabled, label: copy.sendFlightLabel, onChange: (next) => void writeField(SEND_FLIGHT_FIELD, next, storedSendFlight) }))), saveFailed && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.failed, role: "status", children: copy.failed })] }));
+    return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.form, "data-plugin-config-form": "dsh-chat-ux", children: [readOnly && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.readOnly }), rowChrome(AUTO_FOLD_FIELD, copy.autoFoldLabel, copy.autoFoldHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: autoFoldOn, disabled: controlsDisabled, label: copy.autoFoldLabel, onChange: (next) => void writeField(AUTO_FOLD_FIELD, next, storedAutoFold) }))), rowChrome(FOLLOW_FIELD, copy.followLabel, copy.followHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: followOn, disabled: controlsDisabled, label: copy.followLabel, onChange: (next) => void writeField(FOLLOW_FIELD, next, storedFollow) }))), rowChrome(CARET_FIELD, copy.caretLabel, copy.caretHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-caret", value: caretMode, options: caretOptionList, onChange: (next) => void writeField(CARET_FIELD, next, storedCaret), label: copy.caretLabel, disabled: controlsDisabled, className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(NOTIFY_FIELD, copy.notifyLabel, copy.notifyHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-notify", value: notifyMode, options: notifyOptionList, onChange: (next) => void writeNotify(next), label: copy.notifyLabel, disabled: controlsDisabled, className: config_card_styles_1.CARD_CLASS.segment })), false, userLayerHasField(snapshot.user, NOTIFY_FIELD) || userLayerHasField(snapshot.user, NOTIFY_DONE_FIELD), () => void resetNotify()), rowChrome(HIT_REEL_FIELD, copy.reelLabel, copy.reelHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: reelOn, disabled: controlsDisabled, label: copy.reelLabel, onChange: (next) => void writeField(HIT_REEL_FIELD, next, storedHitReel) }))), rowChrome(CONTEXT_PIE_FIELD, copy.pieLabel, copy.pieHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: pieOn, disabled: controlsDisabled, label: copy.pieLabel, onChange: (next) => void writeField(CONTEXT_PIE_FIELD, next, storedContextPie) }))), rowChrome(COMPOSER_GLASS_FIELD, copy.glassLabel, copy.glassHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: glassOn, disabled: controlsDisabled, label: copy.glassLabel, onChange: (next) => void writeField(COMPOSER_GLASS_FIELD, next, storedGlass) }))), rowChrome(LIVE_DIFF_FIELD, copy.liveDiffLabel, copy.liveDiffHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: liveDiffOn, disabled: controlsDisabled, label: copy.liveDiffLabel, onChange: (next) => void writeField(LIVE_DIFF_FIELD, next, storedLiveDiff) }))), rowChrome(SEND_FLIGHT_FIELD, copy.sendFlightLabel, copy.sendFlightHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: sendFlightOn, disabled: controlsDisabled, label: copy.sendFlightLabel, onChange: (next) => void writeField(SEND_FLIGHT_FIELD, next, storedSendFlight) }))), rowChrome(TOKEN_FADE_FIELD, copy.tokenFadeLabel, copy.tokenFadeHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: tokenFadeOn, disabled: controlsDisabled, label: copy.tokenFadeLabel, onChange: (next) => void writeField(TOKEN_FADE_FIELD, next, storedTokenFade) }))), saveFailed && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.failed, role: "status", children: copy.failed })] }));
 }
 function storedAutoFold(value) {
     return value?.autoFold ?? settings_scope_1.DEFAULT_AUTO_FOLD;
@@ -7757,6 +8596,9 @@ function storedCaret(value) {
 }
 function storedSendFlight(value) {
     return value?.sendFlight ?? settings_scope_1.DEFAULT_SEND_FLIGHT;
+}
+function storedTokenFade(value) {
+    return value?.tokenFade ?? settings_scope_1.DEFAULT_TOKEN_FADE;
 }
 // 控件显示的档位。两个字段理论上可以不同（旧版本的配置里只有 ask 这一个），
 // 这时按 ask 显示：它先来，读者认的也是它
@@ -7957,13 +8799,14 @@ exports.ALL_CSS = exports.CHAT_AREA_CSS = exports.STYLE_ID = void 0;
 /**
  * 聊天区样式。写成纯文本是因为 client bundle 必须单文件自包含，DSH 的 client 模块加载器不提供资源 URL。
  *
- * ALL_CSS 是注入的那一张表：下面这份聊天区规则，再加上调色板、数字滚动、卡片、插入符、文件变更行、
- * 折叠体入场、输入框玻璃与输入框滚动条那几份各自的 *-styles.ts
+ * ALL_CSS 是注入的那一张表：下面这份聊天区规则，再加上调色板、数字滚动、程序行数量、卡片、插入符、
+ * 文件变更行、折叠体入场、输入框玻璃与输入框滚动条那几份各自的 *-styles.ts
  */
 const send_flight_styles_1 = require("./chat/send-flight/send-flight-styles");
 const caret_motion_styles_1 = require("./chat/caret/caret-motion-styles");
 const ramp_1 = require("./chat/ramp");
 const reel_styles_1 = require("./chat/reel/reel-styles");
+const program_count_styles_1 = require("./chat/program-count/program-count-styles");
 const config_card_styles_1 = require("./settings/config-card-styles");
 const cache_hit_styles_1 = require("./chat/cache-hit/cache-hit-styles");
 const composer_glass_styles_1 = require("./chat/composer-glass/composer-glass-styles");
@@ -8067,7 +8910,7 @@ exports.CHAT_AREA_CSS = `/* dsh-chat-ux —— 聊天区 */
  * 注入的那一张样式表：本插件拥有的常驻规则，按下面的顺序拼起来。
  * 加了带 CSS 的特性，把它的 CSS 加进这张清单，入口只认这一处，不再自己拼
  */
-exports.ALL_CSS = [exports.CHAT_AREA_CSS, follow_probe_styles_1.FOLLOW_PROBE_CSS, send_flight_styles_1.SEND_FLIGHT_CSS, ramp_1.RAMP_TONE_CSS, reel_styles_1.REEL_CSS, config_card_styles_1.CARD_CSS, caret_motion_styles_1.CARET_MOTION_CSS, cache_hit_styles_1.CACHE_HIT_CSS, context_meter_styles_1.CONTEXT_METER_CSS, file_mutation_styles_1.FILE_MUTATION_CSS, fold_motion_styles_1.FOLD_MOTION_CSS, composer_glass_styles_1.COMPOSER_GLASS_CSS, composer_scroll_styles_1.COMPOSER_SCROLL_CSS, timeline_styles_1.TIMELINE_CSS, team_toggle_1.TEAM_CSS].join("\n");
+exports.ALL_CSS = [exports.CHAT_AREA_CSS, follow_probe_styles_1.FOLLOW_PROBE_CSS, send_flight_styles_1.SEND_FLIGHT_CSS, ramp_1.RAMP_TONE_CSS, reel_styles_1.REEL_CSS, program_count_styles_1.PROGRAM_COUNT_CSS, config_card_styles_1.CARD_CSS, caret_motion_styles_1.CARET_MOTION_CSS, cache_hit_styles_1.CACHE_HIT_CSS, context_meter_styles_1.CONTEXT_METER_CSS, file_mutation_styles_1.FILE_MUTATION_CSS, fold_motion_styles_1.FOLD_MOTION_CSS, composer_glass_styles_1.COMPOSER_GLASS_CSS, composer_scroll_styles_1.COMPOSER_SCROLL_CSS, timeline_styles_1.TIMELINE_CSS, team_toggle_1.TEAM_CSS].join("\n");
     };
 
     __registry["chat/send-flight/send-flight-styles.js"] = function (module, exports, require) {

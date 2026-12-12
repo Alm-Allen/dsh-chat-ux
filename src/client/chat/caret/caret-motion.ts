@@ -6,6 +6,7 @@
  * 自绘的那根挂在可编辑面的父元素上，父元素不是定位上下文时补一个标记，由样式表补 position: relative
  * ⚠️ 原生被按下去、自绘没画出来就是读者看不见光标，所以量不出来一律退回原生，绝不维持现状
  */
+import {motion} from "../motion/scheduler"
 import {COMPOSER_INPUT_SELECTOR, COMPOSER_TEXTAREA_SELECTOR} from "../../dom-contract"
 
 // 闪烁动画的名字。caret-motion-styles.ts 用它拼 keyframes，两处必须一字不差
@@ -65,14 +66,7 @@ export interface CaretMotionHandle {
 export function installCaretMotion(readMotionMode: () => CaretMotionMode): CaretMotionHandle {
     // 每个可编辑面一份自绘状态。同屏只有一个面拿着焦点，所以这里通常只有一项
     const caretLayerMap = new Map<HTMLElement, CaretLayer>()
-    // 一次同步已经排在下一帧
-    let syncQueued = false
-    // 已经排出去的那一帧；0 表示没有。卸载时要能把它连同回调一起取消
-    let frameHandle = 0
-    // 卸载之后一律不做
-    // 帧回调与聚焦定时器都可能还在路上：让它们跑完会重建出那根、重新挂上观察者，
-    // 而按掉原生插入符的标记已经在卸载时摘掉了，那一瞬读者没有光标
-    let disposed = false
+    const motionScope = motion.createScope("caret", "interaction")
     // 这一帧里来过一次输入。move 档靠它把打字和显式移动分开
     let typedThisFrame = false
     // 减少动效偏好。开着时位移过渡整条被样式表停掉，也就没有合成层要提
@@ -83,18 +77,12 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
     let endKeyed = false
 
     // 排一帧同步。同一帧里来多少次触发都只跑一次
-    const queueSync = (): void => {
-        if (disposed || syncQueued) return
-        syncQueued = true
-        frameHandle = requestAnimationFrame(() => {
-            frameHandle = 0
-            syncQueued = false
-            if (disposed) return
-            const typing = typedThisFrame
-            typedThisFrame = false
-            sync(typing)
-        })
+    const flushCaret = (): void => {
+        const typing = typedThisFrame
+        typedThisFrame = false
+        sync(typing)
     }
+    const queueSync = (): void => motionScope.schedule(flushCaret)
 
     const markTyped = (): void => {
         typedThisFrame = true
@@ -405,7 +393,7 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
         layer.caret.style.height = height + "px"
         if (!instant && !reducedMotion.matches) armWillChange(layer)
         if (instant) {
-            requestAnimationFrame(() => {
+            motionScope.schedule(() => {
                 layer.caret.style.transitionProperty = ""
             })
         }
@@ -508,9 +496,7 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
     return {
         resync: queueSync,
         dispose: () => {
-            disposed = true
-            if (frameHandle !== 0) cancelAnimationFrame(frameHandle)
-            frameHandle = 0
+            motionScope.dispose()
             document.removeEventListener("selectionchange", queueSync)
             document.removeEventListener("focusin", syncAfterFocusChange)
             document.removeEventListener("focusout", syncAfterFocusChange)

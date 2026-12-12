@@ -20,11 +20,13 @@ export const DEFAULT_COMPOSER_GLASS = true;
 // 文件变更行的 +n -m 在准备态就跟着参数流长出来。默认开着。
 // 它只在直接调用的 write 与 edit 上有意义：run_code 里派发的子调用没有准备态，参数由程序在运行时一次给齐
 export const DEFAULT_LIVE_DIFF = true;
-// 工具调用与思考行第一次出现时把滚动位置补到底。默认开着：dsh 自己的跟随在结构时刻会掉队，
+// 主会话和过程组的输出跟随，沿用已有开关
 // 实测一次 run_code 执行里有两回落后到一百四十像素上下，正好把新出现的思考推出视野
 export const DEFAULT_FOLLOW_ON_APPEAR = true;
 // 发送气泡的形变：提交那一下整张输入卡片收成落点那条气泡。默认开着
 export const DEFAULT_SEND_FLIGHT = true;
+// 普通正文和展开的思考内容逐字淡入
+export const DEFAULT_TOKEN_FADE = true;
 // 默认一律弹。三档里「关闭」与「未聚焦时」都留给了不想被它打断的人
 export const DEFAULT_ASK_NOTIFY = "always";
 // 任务结束时的系统通知。卡片上与上一条共用同一个三档控件（那个控件同时写这两个字段），
@@ -40,6 +42,7 @@ export const Config = Schema.object({
     liveDiff: Schema.boolean().default(DEFAULT_LIVE_DIFF).volatile(),
     followOnAppear: Schema.boolean().default(DEFAULT_FOLLOW_ON_APPEAR).volatile(),
     sendFlight: Schema.boolean().default(DEFAULT_SEND_FLIGHT).volatile(),
+    tokenFade: Schema.boolean().default(DEFAULT_TOKEN_FADE).volatile(),
     notifyAsk: Schema.union(["off", "unfocused", "always"]).default(DEFAULT_ASK_NOTIFY).volatile(),
     notifyDone: Schema.union(["off", "unfocused", "always"]).default(DEFAULT_DONE_NOTIFY).volatile(),
 });

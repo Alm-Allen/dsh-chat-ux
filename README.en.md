@@ -4,7 +4,7 @@ English | [中文](./README.md)
 
 A chat-area UX plugin for the [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) web GUI.
 
-With it installed, reasoning rows fold themselves away when thinking ends, process groups open and close on their own, and the composer and readouts take on this plugin's own look—and none of it ever yanks a reader who scrolled away.
+Chat UX follows new output, folds finished steps, and puts progress reports in the session panel.
 
 ## What it does
 
@@ -14,11 +14,16 @@ With it installed, reasoning rows fold themselves away when thinking ends, proce
 
 **Task progress and todos stay in the session panel.** Closing the panel, collapsing a section or switching to a narrow window keeps the composer clear. The same applies if the panel is unavailable. Queued messages, approvals and progress cards in chat keep their usual positions.
 
+### Streaming and tool calls
+
+- **Follow output** keeps the conversation and the active process group near the latest text as lines wrap, tools run, or rows fold. Scroll up to pause and return to the bottom to resume.
+- **Token fade-in** applies to new text in replies and expanded reasoning. Code, tables and tool output appear immediately. Fade-in pauses above 170 tok/s and resumes at or below that speed. DSH calculates the session average from finished steps. Fade-in stays available until the first reading arrives.
+- **Automatic folding** opens reasoning and process groups while they run. You can still open or close them yourself. Chat UX respects DSH’s “on next message” collapse setting.
+- **`run_code`** opens while running and folds on success. Errors and interruptions leave it open. The blue counter shows how many tools the program called. Its digits roll as the count changes.
+
 ### Other chat features
 
-- **Self-folding reasoning rows**: a reasoning row expands while thinking and folds when it ends; once you touch it yourself, it stops moving.
-- **Self-folding process groups and program rows**: a process group expands when a tool call starts and folds when that stretch ends, with a roller-blind transition in both directions. A row whose body holds several cards (`run_code`'s program plus its output) rolls as one blind, not card by card. In newer dsh, `run_code` sub-calls live in a program row: it opens while the program runs, folds when it succeeds, and stays open if it errors or is stopped; several program rows act one at a time, never racing for the same animation. All three share one "Automatic folding" switch on the Plugins page. A height-capped process group in standard / compact scrolls vertically only — that rule is always on and is not behind any switch. When dsh's own collapse timing is set to "on next message", the collapse at the end of a stretch is left to dsh; while dsh's own fold animation is driving a row (`data-chat-motion`), the plugin stays out of the way too.
-- **File change rows**: write / edit calls inside `run_code` show their diff lines right in the chat area For direct calls, the path, input size and `+n -m` appear while the arguments are still streaming, both counts growing as the content arrives (each starts counting as soon as its own field arrives, and neither waits for the path — a write puts `file_path` last); the digits at the end of the row pop on a beat so each reel turn plays out in full (same for a write and an edit), and switch to live following once the call settles (on by default; turn it off on the Plugins page).
+- **File changes** show diffs for write and edit calls inside `run_code`. For direct calls, the file path, input size and line counts update as arguments arrive.
 - **Caret motion**: the input caret slides, 80 ms, whether you type, arrow around, or click. It covers the main composer, the answer box of a question card, and the inline editor for queued messages (the one you use for follow-ups to a running subagent).
 - **Send bubble morph** (on by default): once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed, narrowing as it goes and re-wrapping to the shrinking width, then turning into the colour of the bubble it lands on — 350 ms in all. The composer itself stays put the whole time; the slab rises off it rather than the input being wiped and redrawn. A switch on the Plugins page turns it off.
 - **Work details default to Standard**: on the web client, dsh's "Work details" setting is filled in as **Standard** (dsh's own web default is Detailed). Once you pick a mode yourself under Settings → **General**, your choice wins and the plugin leaves it alone.
@@ -70,7 +75,9 @@ Every switch lives on the plugin's own row on the **Plugins** page:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | Automatic folding | on | When off, reasoning rows, process groups, and `run_code` program rows stop opening and closing on their own; clicking still works. |
-| Caret motion | always | Three steps: off / on move / always. |
+| Follow output | on | Turn off to use DSH’s own scrolling. |
+| Token fade-in | on | Fade in new reply and reasoning text when the session average allows it. |
+| Caret motion | On typing | Off / On move / On typing. |
 | Send bubble morph | on | When off, the message appears straight at its place, with no slab carrying its text. |
 | Cache-hit reels | on | When off, a changed rate swaps instantly. |
 | Context pie | on | When off, dsh's own ring comes back. |
@@ -85,8 +92,6 @@ Every switch lives on the plugin's own row on the **Plugins** page:
 - The session panel and team toggle were checked against dsh `0.3.0-rc.1`. Task trees and reports use the experimental Timeline plugin. Reports cover the whole session and remain available across tree changes. Chat UX reads saved reports without enabling timed reports or making extra model calls. The toggle appears only in eligible root sessions.
 
 - Targets the newest RC and the newest Alpha of both dsh lines (web and desktop). **The minimum supported release is `0.2.2-rc.1`** (from `0.3.2` on); `0.2.1` and older are no longer supported and get no fallbacks.
-- Verified against dsh `0.2.2-rc.2` on 2026-11-13: every one of the plugin's 44 `data-*` attributes, 47 design tokens, 3 seat names, the `configForms` service, 24 locale keys and 4 settings fields still resolves.
-- **The platform module export surface has to be re-checked every release.** `0.2.2-rc.2` deleted `useAnchoredPosition` from `ui-primitives`: no attribute or token changed, only a function went away, and the cache-hit pill crashed on every render and silently fell back to the built-in one. The plugin uses 5 of that table's 11 modules (`react`, `react-dom`, `react-dom/client`, `@deepseek-ai/cordis`, `@deepseek-ai/dsh-client-ui-primitives`). Check Switch, HoverCard, HoverCardGroup, StateDot and the icon exports on each upgrade.
 - Node `^22.19.0 || >=24.0.0`.
 
 ## About this repository

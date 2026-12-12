@@ -1,0 +1,94 @@
+/** 同一页面共用一条帧队列。只安排 JS 工作，原生动画仍由浏览器推进 */
+export const motion = createMotionScheduler()
+
+export type MotionScope = ReturnType<typeof motion.createScope>
+export type MotionFrame = {
+    time: number
+    busy: boolean
+    overloaded: boolean
+}
+
+export function createMotionScheduler() {
+    const pendingJobSet = new Set<FrameJob>()
+    let frameHandle: number | null = null
+    let previousFrameTime: number | null = null
+    let slowFrameCount = 0
+    let recoverAtTime = 0
+
+    const flushFrame = (time: number): void => {
+        frameHandle = null
+        const gap = previousFrameTime === null ? 0 : time - previousFrameTime
+        previousFrameTime = time
+        // 窗口恢复和单次长帧不触发降级，空闲时也不为采样单独排帧
+        slowFrameCount = gap > SLOW_FRAME_MS && gap < STALL_FRAME_MS ? slowFrameCount + 1 : 0
+        if (slowFrameCount >= SLOW_FRAME_COUNT) recoverAtTime = time + RECOVER_MS
+        const jobList = [...pendingJobSet].sort((a, b) => a.scheduleOrder - b.scheduleOrder)
+        const motionFrame = {
+            time,
+            busy: slowFrameCount >= BUSY_FRAME_COUNT || jobList.some(job => job.priority === "interaction"),
+            overloaded: time < recoverAtTime,
+        }
+        for (const job of jobList) {
+            if (!pendingJobSet.delete(job)) continue
+            job.jobByRunMap.delete(job.run)
+            try {
+                job.run(motionFrame)
+            } catch (error) {
+                console.error("[chat-ux] 动效执行失败", job.scopeName, error)
+            }
+        }
+        if (pendingJobSet.size === 0) {
+            previousFrameTime = null
+            slowFrameCount = 0
+        }
+    }
+
+    function createScope(scopeName: string, priority: Priority) {
+        const jobByRunMap = new Map<FrameTask, FrameJob>()
+        let disposed = false
+
+        // 同一回调只登记一次。执行中再次登记的任务留到下一帧
+        const schedule = (run: FrameTask, phase: Phase = "mutate"): void => {
+            if (disposed || jobByRunMap.has(run)) return
+            const scheduleOrder = phaseList.indexOf(phase) * priorityList.length + priorityList.indexOf(priority)
+            const job = {scopeName, priority, scheduleOrder, run, jobByRunMap}
+            jobByRunMap.set(run, job)
+            pendingJobSet.add(job)
+            if (frameHandle === null) frameHandle = requestAnimationFrame(flushFrame)
+        }
+        const dispose = (): void => {
+            disposed = true
+            for (const job of jobByRunMap.values()) pendingJobSet.delete(job)
+            jobByRunMap.clear()
+            if (pendingJobSet.size !== 0 || frameHandle === null) return
+            cancelAnimationFrame(frameHandle)
+            frameHandle = null
+            previousFrameTime = null
+            slowFrameCount = 0
+        }
+        return {schedule, dispose}
+    }
+    // CSS 动画只在新数字进场时读取压力状态，不为它们单独排帧
+    const overloaded = (): boolean => performance.now() < recoverAtTime
+    return {createScope, overloaded}
+}
+
+// 连续多少个慢帧开始降级，以及降级后保持多久
+const SLOW_FRAME_MS = 32
+const STALL_FRAME_MS = 500
+const SLOW_FRAME_COUNT = 3
+const RECOVER_MS = 400
+// 两个慢帧或有一个交互任务时，本帧已经算繁忙
+const BUSY_FRAME_COUNT = 2
+const phaseList = ["measure", "update", "mutate"] as const
+const priorityList = ["interaction", "layout", "decoration"] as const
+type Priority = typeof priorityList[number]
+type Phase = typeof phaseList[number]
+type FrameTask = (frame: MotionFrame) => void
+interface FrameJob {
+    scopeName: string
+    priority: Priority
+    scheduleOrder: number
+    run: FrameTask
+    jobByRunMap: Map<FrameTask, FrameJob>
+}

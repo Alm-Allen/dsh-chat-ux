@@ -7,6 +7,7 @@
  * 这里不替三块判断该不该动手，只回答「这一批变化碰到了谁」。认元素从 record 里拿引用、不回头查文档：
  * closest 只是几层祖先的事，querySelectorAll 要遍历整篇文档，同样的活差着一个量级
  */
+import {motion} from "../motion/scheduler"
 
 import {
     MOTION_ATTRIBUTE,
@@ -25,28 +26,38 @@ export const LIVE_DETAIL_ATTRIBUTE = "data-chat-ux-live-detail"
 
 /**
  * 装上三块共用的观察者。sync 每帧最多跑一次，拿到的是这一批变化碰到的行、组与程序行
- *
- * @param sync - 把给到的这些行、组与程序行各自拉到当前阶段该有的样子
- * @returns 卸载函数
  */
 export function createFoldWatch(
     sync: (
-        rows: readonly HTMLElement[],
-        groups: readonly HTMLElement[],
-        programs: readonly HTMLElement[],
+        rowList: readonly HTMLElement[],
+        groupList: readonly HTMLElement[],
+        programList: readonly HTMLElement[],
     ) => void,
 ): () => void {
     // 这一批变化碰到的行、组与程序行
     const touchedRows = new Set<HTMLElement>()
     const touchedGroups = new Set<HTMLElement>()
     const touchedPrograms = new Set<HTMLElement>()
-    // 这一帧里文字变过、但组头还没挂上替代标签的组。每帧清空：下一帧的第一次变化照样算数
-    const labelPendingGroups = new Set<Element>()
-    // 是否已经排了一次收敛
-    let syncQueued = false
-    // 卸下之后，已经排上的那一帧不必再跑
-    let disposed = false
+    const motionScope = motion.createScope("auto-fold", "layout")
+    const flushTouched = (): void => {
+        for (const group of touchedGroups) watchGroupTitle(group)
+        const rowList = [...touchedRows]
+        const groupList = [...touchedGroups]
+        const programList = [...touchedPrograms]
+        touchedRows.clear()
+        touchedGroups.clear()
+        touchedPrograms.clear()
+        sync(rowList, groupList, programList)
+    }
 
+    // 只有组头实时细节需要逐字变化，正文和思考内容只看结构和阶段
+    const observedHeaderSet = new WeakSet<Element>()
+    const watchGroupTitle = (group: Element): void => {
+        const header = group.querySelector("button[data-process-activity]")
+        if (header === null || observedHeaderSet.has(header)) return
+        observedHeaderSet.add(header)
+        observer.observe(header, {subtree: true, characterData: true, childList: true})
+    }
     const observer = new MutationObserver((records) => {
         const knownRowCount = touchedRows.size
         const knownGroupCount = touchedGroups.size
@@ -55,6 +66,8 @@ export function createFoldWatch(
             // 本插件自己写上去的标记不算数：它们一变，三块的结论一分都不变
             const attributeName = record.attributeName
             if (attributeName !== null && attributeName.startsWith(OWN_ATTRIBUTE_PREFIX)) continue
+            if (record.type === "childList" && !hasElement(record.addedNodes)
+                && !(record.target instanceof Element && record.target.closest("button[data-process-activity]"))) continue
             // 变化落在哪个节点上，就顺着它往上找一次，行、组与程序行一次问出来
             const target = record.target
             const changedElement = target instanceof Element ? target : target.parentElement
@@ -68,14 +81,9 @@ export function createFoldWatch(
             // 所以同一段逐字流式里，一个组只因为它排第一帧，后面的字不再各排一帧
             if (record.type === "characterData") {
                 if (group === null || group.hasAttribute(LIVE_DETAIL_ATTRIBUTE)) continue
-                if (labelPendingGroups.has(group)) continue
-                labelPendingGroups.add(group)
                 touchedGroups.add(group)
                 continue
             }
-            // 纯文本节点的增删翻不了任何一行：阶段与开合都是属性，而新挂上来的行与组在 addedNodes 里。
-            // 流式逐字追加正好全是纯文本节点，这一条把它们整批挡在 closest 之外
-            if (record.type === "childList" && !hasElement(record.addedNodes)) continue
             if (row !== null) touchedRows.add(row)
             if (group !== null) touchedGroups.add(group)
             if (program !== null) touchedPrograms.add(program)
@@ -99,37 +107,23 @@ export function createFoldWatch(
             && touchedGroups.size === knownGroupCount
             && touchedPrograms.size === knownProgramCount
         ) return
-        if (syncQueued) return
-        syncQueued = true
-        requestAnimationFrame(() => {
-            syncQueued = false
-            if (disposed) return
-            const rows = [...touchedRows]
-            const groups = [...touchedGroups]
-            const programs = [...touchedPrograms]
-            touchedRows.clear()
-            touchedGroups.clear()
-            touchedPrograms.clear()
-            labelPendingGroups.clear()
-            sync(rows, groups, programs)
-        })
+        motionScope.schedule(flushTouched)
     })
+    for (const group of document.querySelectorAll(PROCESS_GROUP_SELECTOR)) watchGroupTitle(group)
     observer.observe(document.body ?? document.documentElement, {
         subtree: true,
         childList: true,
         attributes: true,
         // 只盯会改变某一行、某个组或某个程序行阶段的那几个属性名
         attributeFilter: WATCHED_ATTRIBUTES,
-        characterData: true,
     })
 
     return () => {
-        disposed = true
+        motionScope.dispose()
         observer.disconnect()
         touchedRows.clear()
         touchedGroups.clear()
         touchedPrograms.clear()
-        labelPendingGroups.clear()
     }
 }
 

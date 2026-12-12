@@ -9,6 +9,7 @@
  *
  * 回显行必须在起飞那一帧绘制前藏住；后台标签页 rAF 会停，所以另设兜底定时器保证消息一定被放出来。
  */
+import {motion} from "../motion/scheduler"
 import {CHAT_FLOW_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_INPUT_SELECTOR, SUBMISSION_ECHO_SELECTOR} from '../../dom-contract'
 import {alphaOf, FLIGHT_MS, mountGhost, mountSlab, snapshotComposer, snapshotSlab} from './send-morph'
 import type {HoldFrame, Morph} from './send-morph'
@@ -51,6 +52,7 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return () => {
     }
 
+    const motionScope = motion.createScope("send-flight", "interaction")
     /** 最近一次抓到的草稿起点。 */
     let origin: DraftOrigin | null = null
     /** 已经认过的回显行。安装时先把页面里躺着的那些认下来——恢复会话时它们也在。 */
@@ -143,7 +145,7 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
         }
         activeFlight.morph.compact(u)
         followTarget(activeFlight)
-        requestAnimationFrame(tick)
+        motionScope.schedule(tick, "update")
     }
 
     /** 起一段飞行：把落点、采样、字层与动画补上，然后起跑。 */
@@ -183,7 +185,7 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
         }
         rowWatcher.observe(document.body, {childList: true, subtree: true})
         rescue = window.setTimeout(settle, FLIGHT_MS + RESCUE_MARGIN_MS)
-        requestAnimationFrame(tick)
+        motionScope.schedule(tick, "update")
         // 落定交给位移那条动画自己。连发时 `flight` 已经换成新的一段，旧的那一轮比对不上、自然不落。
         morph.finished.then(() => {
             if (flight?.morph === morph) settle()
@@ -268,6 +270,7 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
     document.addEventListener('click', onClick, true)
 
     return () => {
+        motionScope.dispose()
         document.removeEventListener('keydown', onKeyDown, true)
         document.removeEventListener('click', onClick, true)
         releaseHold()

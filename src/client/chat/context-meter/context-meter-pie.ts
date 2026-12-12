@@ -6,6 +6,8 @@
  *
  * 颜色仍归样式表：这里只把求值后的颜色读出来涂进图里，色标与插值在 context-meter-styles
  */
+import {motion} from "../motion/scheduler"
+import type {MotionFrame, MotionScope} from "../motion/scheduler"
 import {COMPOSER_DOCK_SELECTOR} from "../../dom-contract"
 import {rampPosition, RAMP_POSITION_VAR, RAMP_SPAN_ATTRIBUTE} from "../ramp"
 import {paintReel, releaseReel} from "../reel/reel-host"
@@ -86,8 +88,8 @@ const GROW_MS = 220
 interface PaintedPie {
     // 上一次画出来的读数；有一帧在跑时，这是那一帧的中间值
     percent: number
-    // 正在跑的帧把手；0 表示没有在跑
-    handle: number
+    // 这一枚饼共用的帧作用域
+    motionScope: MotionScope
     // 这一档的扇形色与未占用底色，每帧都要拼进图里
     tone: string
     rest: string
@@ -106,7 +108,7 @@ const paintedPies = new WeakMap<Element, PaintedPie>()
  */
 export function installContextMeterPie(): () => void {
     let dock: Element | null = null
-    let frameHandle = 0
+    const motionScope = motion.createScope("context-pie", "decoration")
 
     // 坞那一层带 data-composer-dock，比例圆与统计胶囊都是它的直接子元素；认过就记住，换会话换掉它时重认
     const readDockChildren = (): readonly Element[] => {
@@ -128,25 +130,18 @@ export function installContextMeterPie(): () => void {
         if (candidates.length !== 1) return
         const only = candidates[0]
         if (only === undefined) return
-        paintContextMeter(only)
+        paintContextMeter(only, motionScope)
     }
 
     paintDockChildren()
-    // 流式期间每一次字符变化都会叫到这里，所以只登记一帧：一帧最多认一次
-    const observer = new MutationObserver(() => {
-        if (frameHandle !== 0) return
-        frameHandle = requestAnimationFrame(() => {
-            frameHandle = 0
-            paintDockChildren()
-        })
-    })
+    const observer = new MutationObserver(() => motionScope.schedule(paintDockChildren))
     // 不盯 characterData：流式输出每一批都会往思考行里加字，那是这条链路里最密的一路，而读数只在
     // 百分比真的翻一格时才变，那时 dsh 会重设读数那一截的 textContent，也就是一次 childList
     observer.observe(document.body, {subtree: true, childList: true})
 
     return () => {
         observer.disconnect()
-        if (frameHandle !== 0) cancelAnimationFrame(frameHandle)
+        motionScope.dispose()
         releasePieTakeover()
     }
 }
@@ -250,7 +245,7 @@ function round2(value: number): number {
  * 认一枚比例圆：读它的百分比，把色阶的段与位置写到按钮上，再给读数挂上数字滚动、把饼画成按钮的背景图
  * 认不出来的候选什么都不做
  */
-function paintContextMeter(root: HTMLSpanElement): void {
+function paintContextMeter(root: HTMLSpanElement, motionScope: MotionScope): void {
     const trigger = root.querySelector(TRIGGER_SELECTOR)
     if (!(trigger instanceof HTMLElement) || trigger.querySelector("svg") === null) return
     const reading = trigger.querySelector("span")
@@ -274,7 +269,7 @@ function paintContextMeter(root: HTMLSpanElement): void {
     // 按钮的默认文字色，饼会画成灰的，而且要等到下一次 DOM 变化才会重画
     root.setAttribute(CONTEXT_PIE_ATTRIBUTE, "")
     // 画不出来就把属性撤回去：原环还在，读者看到的是一个环，而不是环被藏起来、饼又没有的空格
-    if (!startPieGrow(trigger, percent, reading)) root.removeAttribute(CONTEXT_PIE_ATTRIBUTE)
+    if (!startPieGrow(trigger, percent, reading, motionScope)) root.removeAttribute(CONTEXT_PIE_ATTRIBUTE)
 }
 
 /**
@@ -283,7 +278,7 @@ function paintContextMeter(root: HTMLSpanElement): void {
  * 底色与扇形色都从计算样式里读：段标记刚写上去，读数那一截的 color 就是这一档的颜色。读不到底色就什么都
  * 不画——那说明样式表没上（或者名字改了），此时把原环藏起来只会留下一块空白
  */
-function startPieGrow(trigger: HTMLElement, target: number, reading: HTMLElement): boolean {
+function startPieGrow(trigger: HTMLElement, target: number, reading: HTMLElement, motionScope: MotionScope): boolean {
     // 扇形色就是 color-mix 算出来的那一份（常常是 oklch(...) 写法），直接拼进图片文档即可：图片文档认它，
     // 与 rgb 字面值画出同一个像素
     const readingStyle = getComputedStyle(reading)
@@ -293,11 +288,10 @@ function startPieGrow(trigger: HTMLElement, target: number, reading: HTMLElement
     if (tone === "" || rest === "") return false
 
     const previous = paintedPies.get(trigger)
-    // 读数与色都没变、也没有一帧在跑：不写第二遍
-    if (previous !== undefined && previous.handle === 0 && previous.percent === target
+    // 同一个目标不重启动画，避免无关 DOM 变化反复推迟结束时间
+    if (previous !== undefined && previous.motionScope === motionScope && previous.to === target
         && previous.tone === tone && previous.rest === rest) return true
     // 上一次还在跑就被新读数打断了：从它当前显示的那一格接着往新目标走，不从起点重来
-    if (previous !== undefined && previous.handle !== 0) cancelAnimationFrame(previous.handle)
     const from = previous === undefined ? 0 : previous.percent
 
     // 背景图那四个属性只在接管时写一次，之后的每一帧只换图
@@ -311,7 +305,7 @@ function startPieGrow(trigger: HTMLElement, target: number, reading: HTMLElement
 
     const piePaint: PaintedPie = {
         percent: from,
-        handle: 0,
+        motionScope,
         tone,
         rest,
         from,
@@ -328,7 +322,15 @@ function startPieGrow(trigger: HTMLElement, target: number, reading: HTMLElement
     }
     // 背景图是一整张 data URL 的 SVG，换图插不了值；CSS 过渡只能落在 conic-gradient 上，而它在 16px 这个
     // 尺寸上的硬边有锯齿。所以留着背景图，一次变化十二帧上下，由 rAF 推读数、每帧重画一张
-    piePaint.handle = requestAnimationFrame((now) => advancePieGrow(trigger, now))
+    const advancePieGrow = ({time, overloaded}: MotionFrame): void => {
+        if (!trigger.isConnected || paintedPies.get(trigger) !== piePaint) return
+        const progress = overloaded ? 1 : Math.max(0, Math.min(1, (time - piePaint.startedAt) / GROW_MS))
+        const eased = 1 - (1 - progress) ** 3
+        piePaint.percent = piePaint.from + (piePaint.to - piePaint.from) * eased
+        writePieImage(trigger, piePaint.percent, piePaint.tone, piePaint.rest)
+        if (progress < 1) motionScope.schedule(advancePieGrow)
+    }
+    motionScope.schedule(advancePieGrow)
     return true
 }
 
@@ -337,28 +339,6 @@ function writePieImage(trigger: HTMLElement, percent: number, tone: string, rest
     trigger.style.backgroundImage = pieImage(percent, tone, rest)
 }
 
-/**
- * 推一帧：把这一枚饼从起点的读数推到终点的读数
- * 缓动是收尾那一种，与数字滚动那条 CSS 曲线同一档；JS 里没有现成的三次贝塞尔求值，为一条曲线搬进来一个
- * 求解器不值，220ms 上两者的差别看不出来
- */
-function advancePieGrow(trigger: HTMLElement, now: number): void {
-    const piePaint = paintedPies.get(trigger)
-    if (piePaint === undefined) return
-    const progress = Math.min(1, (now - piePaint.startedAt) / GROW_MS)
-    if (progress >= 1) {
-        piePaint.percent = piePaint.to
-        piePaint.handle = 0
-        writePieImage(trigger, piePaint.to, piePaint.tone, piePaint.rest)
-        return
-    }
-    const eased = 1 - (1 - progress) ** 3
-    piePaint.percent = piePaint.from + (piePaint.to - piePaint.from) * eased
-    writePieImage(trigger, piePaint.percent, piePaint.tone, piePaint.rest)
-    piePaint.handle = requestAnimationFrame((next) => advancePieGrow(trigger, next))
-}
-
-// 系统说「减少动态效果」：扩张那一下不跑，直接落定
 function reduceMotion(): boolean {
     return globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
 }
@@ -373,8 +353,6 @@ function releasePieTakeover(): void {
     }
     for (const trigger of document.querySelectorAll("[" + RAMP_SPAN_ATTRIBUTE + "]")) {
         if (!(trigger instanceof HTMLElement)) continue
-        const piePaint = paintedPies.get(trigger)
-        if (piePaint !== undefined && piePaint.handle !== 0) cancelAnimationFrame(piePaint.handle)
         trigger.removeAttribute(RAMP_SPAN_ATTRIBUTE)
         trigger.style.removeProperty(RAMP_POSITION_VAR)
         trigger.style.removeProperty("background-image")

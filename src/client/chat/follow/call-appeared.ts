@@ -1,108 +1,240 @@
-/**
- * 工具行与思考行第一次出现在页面上时，把它们所在的滚动器补到底。
- *
- * dsh 的跟随在结构时刻最容易掉队：一行新内容插进来、高度跳一截，它那套平滑滚动还在重排而内容继续长，
- * 位置就落后了。实测一次 run_code 执行（标准档，33 次结构行到达）有两次落后一百四十像素上下，读者说的
- * 「思考跑到视野外面」就是这两次，且全部发生在过程组的组体里，主滚动框一次都没掉队。
- * 浏览器没有「元素出现了」这种事件，MutationObserver 又等于扫描，所以给这两族行挂一条 1 ms 的检测动画：
- * animationstart 就是元素第一次被渲染时的一次性通知，没有观察者、没有定时器，流式期间一个回调都不进
- */
-import {CONVERSATION_SCROLL_SELECTOR, PROCESS_BODY_SELECTOR} from "../../dom-contract"
+import {
+    CHAT_FLOW_SELECTOR, CONVERSATION_SCROLL_SELECTOR, FOLLOWING_TAIL_ATTRIBUTE, FOLLOWING_TAIL_SELECTOR, PROCESS_BODY_SELECTOR,
+    PROCESS_CONTENT_SELECTOR, PROCESS_EXPANDED_MODE_ATTRIBUTE, PROCESS_GROUP_SELECTOR, SHIMMER_SELECTOR,
+} from "../../dom-contract"
 import {isFoldGlideBusy} from "../fold/fold-glide"
+import {motion} from "../motion/scheduler"
+import type {MotionFrame} from "../motion/scheduler"
 import {APPEAR_ATTRIBUTE, APPEAR_PROBE_NAME} from "./follow-probe-styles"
+import type {FollowPosition} from "./follow-step"
+import {followStep} from "./follow-step"
 import {isReaderScrollIntent} from "./reader-intent"
 
-// 离底不超过这么多像素就算已经贴到底，不再写一次位置；半像素的舍入不值得补一脚
-const BOTTOM_SLACK_PX = 2
+/**
+ * 主会话与过程组共用的输出跟随：读者在底部时，内容增长、开合收尾与跟随属性恢复都补一次追赶。
+ * 读者自己滚动后暂停，回到底部恢复；过程组体还接受自己的滚动条
+ */
+export interface CallAppearFollowHandle {
+    afterFold: (control: HTMLElement) => void
+    dispose: () => void
+}
 
-// 读者滚得动位置的那几种动作：来了就算接管，位置从此归他
-const MARK_EVENTS = ["wheel", "keydown"] as const
+/**
+ * 主会话和过程组各自记住读者是否在看末尾，只在探针出现、尺寸变化、跟随属性恢复和开合收尾时请求追赶
+ */
+export function installCallAppearFollow(): CallAppearFollowHandle {
+    const motionScope = motion.createScope("follow", "layout")
+    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)")
+    const portByScrollerMap = new Map<Element, FollowPort>()
+    const portByContentMap = new WeakMap<Element, FollowPort>()
+    const groupPortSet = new Set<FollowPort>()
+    const pendingPortSet = new Set<FollowPort>()
+    const pausedScrollerSet = new WeakSet<HTMLElement>()
 
-// 按下去本身不动位置的几种动作：只记下这一刻的位置，等下一次结构事件再判
-const PRESS_EVENTS = ["pointerdown", "touchstart"] as const
-
-// 装上这一处：挂上检测属性、接上两个事件通道，返回卸下的把手
-export function installCallAppearFollow(): () => void {
-    const gateElement = typeof document === "undefined" ? null : document.documentElement
-    if (gateElement === null) return () => undefined
-    // 已经自己动过手的滚动器：在它回到自己的底之前，我们不再替它补
-    const takenOverSet = new WeakSet<HTMLElement>()
-    // 按下去那一刻的位置，等下一次结构事件到来时看它有没有真的动过
-    const pressedTopMap = new WeakMap<HTMLElement, number>()
-    // 这一帧里要处理的滚动器：一次插入可能带出整棵子调用子树，父行与每个子行各响一次，它们要的是同一脚
-    const pendingScrollerSet = new Set<HTMLElement>()
-    let flushFrameId = 0
-
-    // 这一行住在哪个滚动器里：过程组体优先，其次会话滚动框（详细与完全展开两档没有组体）
-    const scrollerOf = (row: Element): HTMLElement | null =>
-        row.closest<HTMLElement>(PROCESS_BODY_SELECTOR)
-        ?? row.closest<HTMLElement>(CONVERSATION_SCROLL_SELECTOR)
-
-    // 补一次底。位置本来就到底时这里什么都不写，读那一次 scrollHeight 就是全部代价（强制布局，
-    // 本帧的布局早已结算过，实测 0.00 ms；真要补的那几次是 0.5～2.0 ms）
-    const followToBottom = (scroller: HTMLElement): void => {
-        if (!scroller.isConnected) return
-        // 按下时记的位置到这一刻还没动过，说明读者只是点开某一行看一眼，不算接管
-        const pressedTop = pressedTopMap.get(scroller)
-        if (pressedTop !== undefined) {
-            pressedTopMap.delete(scroller)
-            if (Math.abs(scroller.scrollTop - pressedTop) > 0.5) takenOverSet.add(scroller)
+    const tick = ({time, overloaded}: MotionFrame): void => {
+        const folding = isFoldGlideBusy()
+        for (const port of pendingPortSet) {
+            const {scroller, content} = port
+            if (!content.isConnected || !port.following || document.hidden) {
+                pendingPortSet.delete(port)
+                continue
+            }
+            // 开合期间布局还在变，收尾后从实际位置重新起步
+            if (folding) {
+                port.position = null
+                continue
+            }
+            if (scroller.clientHeight === 0 || scroller.closest(DISABLED_GROUP_SELECTOR)) {
+                pendingPortSet.delete(port)
+                continue
+            }
+            const top = scroller.scrollTop
+            const target = scroller.scrollHeight - scroller.clientHeight
+            if (target - top <= 0.5) {
+                pendingPortSet.delete(port)
+                continue
+            }
+            const previous = port.position
+            if (reducedMotion.matches || overloaded || (previous !== null && time - port.lastFrame > 500)) {
+                scroller.scrollTo({top: scroller.scrollHeight, behavior: "instant"})
+                pendingPortSet.delete(port)
+                continue
+            }
+            // scrollTop 会按设备像素取整。保留小数位置，避免高刷新率下每帧至少走 1 px
+            const position = previous ?? {top, velocity: 0}
+            if (Math.abs(position.top - top) > 1) position.top = top
+            const elapsed = previous === null ? 0 : time - port.lastFrame
+            port.lastFrame = time
+            port.position = followStep(position, target, elapsed)
+            // 首帧即接管原生 smooth，后续只向下写入，不回拉浏览器已滚过的位置
+            const landed = port.position.top >= target
+            const nextTop = landed ? scroller.scrollHeight : Math.max(top, port.position.top)
+            scroller.scrollTo({top: nextTop, behavior: "instant"})
+            if (landed) pendingPortSet.delete(port)
         }
-        const behind = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop
-        if (behind <= BOTTOM_SLACK_PX) {
-            takenOverSet.delete(scroller)
+        if (pendingPortSet.size > 0) motionScope.schedule(tick)
+    }
+
+    const request = (port: FollowPort): void => {
+        if (!port.following || pendingPortSet.has(port) || document.hidden) return
+        port.position = null
+        pendingPortSet.add(port)
+        motionScope.schedule(tick)
+    }
+
+    const detach = (port: FollowPort): void => {
+        pendingPortSet.delete(port)
+        portByScrollerMap.delete(port.scroller)
+        groupPortSet.delete(port)
+        portByContentMap.delete(port.content)
+        port.intentObserver?.disconnect()
+        sizes.unobserve(port.content)
+        sizes.unobserve(port.scroller)
+    }
+    const sizes = new ResizeObserver(entries => {
+        for (const entry of entries) {
+            const port = portByContentMap.get(entry.target) ?? portByScrollerMap.get(entry.target)
+            if (port === undefined) continue
+            if (!port.content.isConnected || !port.scroller.isConnected) {
+                detach(port)
+                continue
+            }
+            request(port)
+        }
+    })
+
+    const watch = (content: HTMLElement, appearing = false): FollowPort | null => {
+        const group = content.matches(PROCESS_CONTENT_SELECTOR)
+        const scroller = group ? content.closest<HTMLElement>(PROCESS_BODY_SELECTOR)
+            : content.closest<HTMLElement>(CONVERSATION_SCROLL_SELECTOR) ?? content.parentElement
+        if (scroller === null) return null
+        const previous = portByScrollerMap.get(scroller)
+        if (previous?.content === content) return previous
+        if (previous !== undefined) detach(previous)
+        // 历史过程组可能有数百个，只监听当前运行中的组
+        if (group && !content.closest(PROCESS_GROUP_SELECTOR)?.querySelector(LIVE_TITLE_SELECTOR)) return null
+        // 新过程开始后不再观察已结束的过程组，避免长会话里旧组一直参与滚动判定
+        for (const trackedPort of groupPortSet) {
+            if (!trackedPort.content.closest(PROCESS_GROUP_SELECTOR)?.querySelector(LIVE_TITLE_SELECTOR)) detach(trackedPort)
+        }
+        const overscrollFrame = group ? null : content.closest("[data-conversation-overscroll]")
+        // 探针信号晚于第一次排版，第一批思考可能已经撑满组体
+        const outerPinned = content.closest(FOLLOWING_TAIL_SELECTOR) !== null
+        const newGroup = appearing && outerPinned && !pausedScrollerSet.has(scroller)
+        const following = group ? bottomGap(scroller) <= 1 || newGroup : outerPinned
+        const port: FollowPort = {
+            content, scroller, following, position: null, lastFrame: 0, intentObserver: null,
+            lastTop: scroller.scrollTop,
+        }
+        // 发送新消息或点击回到底部时，原生跟随可以先于第一次 scroll 恢复
+        if (overscrollFrame !== null) {
+            port.intentObserver = new MutationObserver(() => {
+                if (!overscrollFrame.hasAttribute(FOLLOWING_TAIL_ATTRIBUTE)) return
+                port.following = true
+                request(port)
+            })
+            port.intentObserver.observe(overscrollFrame, {attributeFilter: [FOLLOWING_TAIL_ATTRIBUTE]})
+        }
+        if (group) groupPortSet.add(port)
+        portByScrollerMap.set(scroller, port)
+        portByContentMap.set(content, port)
+        sizes.observe(content)
+        sizes.observe(scroller)
+        return port
+    }
+
+    const onAppear = (event: AnimationEvent): void => {
+        if (event.animationName !== APPEAR_PROBE_NAME || !(event.target instanceof HTMLElement)) return
+        const content = event.target.closest<HTMLElement>(CHAT_FLOW_SELECTOR)
+        if (content === null) return
+        const port = watch(content, true)
+        if (port !== null) request(port)
+    }
+
+    // 回到底部的 scroll 事件立即解除暂停，不等下一次内容增长才检查距离
+    const onScroll = (event: Event): void => {
+        if (!(event.target instanceof HTMLElement)) return
+        const port = portByScrollerMap.get(event.target)
+        if (port === undefined || port.scroller.clientHeight === 0) return
+        const top = port.scroller.scrollTop
+        const movedUp = top < port.lastTop - 1
+        port.lastTop = top
+        if (bottomGap(port.scroller) <= 1) {
+            port.following = true
             return
         }
-        if (takenOverSet.has(scroller)) return
-        // 折叠的高度动画正在动，这一会儿位置归它管
-        if (isFoldGlideBusy()) return
-        scroller.scrollTop = scroller.scrollHeight
+        // 拖动滚动条、定位历史消息和查找结果也可能没有 wheel 事件
+        if (movedUp && !isFoldGlideBusy() && !pendingPortSet.has(port)) port.following = false
     }
 
-    const flushPendingScrollers = (): void => {
-        flushFrameId = 0
-        for (const scroller of pendingScrollerSet) followToBottom(scroller)
-        pendingScrollerSet.clear()
+    const onIntent = (event: Event): void => {
+        if (!isReaderScrollIntent(event) || !(event.target instanceof Element)) return
+        if (event instanceof WheelEvent && (event.ctrlKey || event.deltaY === 0)) return
+        if (event.target.closest('input,textarea,[contenteditable="true"]')) return
+        const target = event.target
+        const innerBody = target.closest<HTMLElement>(PROCESS_BODY_SELECTOR)
+        if (innerBody !== null && !portByScrollerMap.has(innerBody)) pausedScrollerSet.add(innerBody)
+        const upward = event instanceof WheelEvent ? event.deltaY < 0
+            : event instanceof KeyboardEvent && ["ArrowUp", "PageUp", "Home"].includes(event.key)
+        for (const port of portByScrollerMap.values()) {
+            const {scroller} = port
+            if (!scroller.contains(target) && !(event instanceof KeyboardEvent && target === document.body)) continue
+            if (scroller.clientHeight === 0 || scroller.scrollHeight <= scroller.clientHeight) continue
+            // 组体还能向上滚时，滚轮只交给组体，外层会话保留自己的跟随状态
+            if (innerBody !== null && innerBody !== scroller && innerBody.scrollTop > 0 && upward) continue
+            if (event.type === "pointerdown") {
+                if (target !== scroller || !(event instanceof PointerEvent)) continue
+                const left = scroller.getBoundingClientRect().left + scroller.clientLeft
+                if (event.clientX >= left && event.clientX < left + scroller.clientWidth) continue
+            }
+            if (!upward && bottomGap(scroller) <= 1 && event.type !== "pointerdown" && event.type !== "touchmove") continue
+            port.following = false
+            pendingPortSet.delete(port)
+        }
     }
 
-    const onAppear = (event: Event): void => {
-        if (!(event instanceof AnimationEvent) || event.animationName !== APPEAR_PROBE_NAME) return
-        const row = event.target
-        if (!(row instanceof Element)) return
-        const scroller = scrollerOf(row)
-        if (scroller === null) return
-        pendingScrollerSet.add(scroller)
-        if (flushFrameId !== 0) return
-        flushFrameId = window.requestAnimationFrame(flushPendingScrollers)
+    const afterFold = (control: HTMLElement): void => {
+        for (const port of portByScrollerMap.values()) {
+            const controlsBody = port.scroller.id !== "" && control.getAttribute("aria-controls") === port.scroller.id
+            if (port.scroller.contains(control) || controlsBody) request(port)
+        }
     }
 
-    const onIntentMark = (event: Event): void => {
-        if (!isReaderScrollIntent(event)) return
-        const scroller = event.target instanceof Element ? scrollerOf(event.target) : null
-        if (scroller === null) return
-        takenOverSet.add(scroller)
-        pressedTopMap.delete(scroller)
-    }
-
-    const onIntentPress = (event: Event): void => {
-        if (!isReaderScrollIntent(event)) return
-        const scroller = event.target instanceof Element ? scrollerOf(event.target) : null
-        if (scroller === null) return
-        pressedTopMap.set(scroller, scroller.scrollTop)
-    }
-
-    gateElement.setAttribute(APPEAR_ATTRIBUTE, "")
+    const intentEventTypeList = ["wheel", "keydown", "pointerdown", "touchmove"]
     document.addEventListener("animationstart", onAppear, true)
-    for (const eventType of MARK_EVENTS) document.addEventListener(eventType, onIntentMark, {capture: true, passive: true})
-    for (const eventType of PRESS_EVENTS) document.addEventListener(eventType, onIntentPress, {capture: true, passive: true})
+    document.addEventListener("scroll", onScroll, true)
+    for (const type of intentEventTypeList) document.addEventListener(type, onIntent, {capture: true, passive: true})
+    document.documentElement.setAttribute(APPEAR_ATTRIBUTE, "")
+    for (const content of document.querySelectorAll<HTMLElement>(CHAT_FLOW_SELECTOR)) watch(content)
 
-    return () => {
-        if (flushFrameId !== 0) window.cancelAnimationFrame(flushFrameId)
-        flushFrameId = 0
-        pendingScrollerSet.clear()
+    const dispose = (): void => {
+        motionScope.dispose()
+        sizes.disconnect()
+        pendingPortSet.clear()
+        for (const port of portByScrollerMap.values()) port.intentObserver?.disconnect()
+        portByScrollerMap.clear()
+        groupPortSet.clear()
         document.removeEventListener("animationstart", onAppear, true)
-        for (const eventType of MARK_EVENTS) document.removeEventListener(eventType, onIntentMark, true)
-        for (const eventType of PRESS_EVENTS) document.removeEventListener(eventType, onIntentPress, true)
-        gateElement.removeAttribute(APPEAR_ATTRIBUTE)
+        document.removeEventListener("scroll", onScroll, true)
+        for (const type of intentEventTypeList) document.removeEventListener(type, onIntent, true)
+        document.documentElement.removeAttribute(APPEAR_ATTRIBUTE)
     }
+    return {afterFold, dispose}
+}
+
+interface FollowPort {
+    content: HTMLElement
+    scroller: HTMLElement
+    following: boolean
+    position: FollowPosition | null
+    lastFrame: number
+    lastTop: number
+    intentObserver: MutationObserver | null
+}
+
+const DISABLED_GROUP_SELECTOR = "[hidden], [" + PROCESS_EXPANDED_MODE_ATTRIBUTE + "]"
+const LIVE_TITLE_SELECTOR = "button[data-process-activity] " + SHIMMER_SELECTOR
+
+function bottomGap(scroller: HTMLElement): number {
+    return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop
 }

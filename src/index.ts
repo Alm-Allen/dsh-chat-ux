@@ -41,12 +41,15 @@ export const DEFAULT_COMPOSER_GLASS = true
 // 它只在直接调用的 write 与 edit 上有意义：run_code 里派发的子调用没有准备态，参数由程序在运行时一次给齐
 export const DEFAULT_LIVE_DIFF = true
 
-// 工具调用与思考行第一次出现时把滚动位置补到底。默认开着：dsh 自己的跟随在结构时刻会掉队，
+// 主会话和过程组的输出跟随，沿用已有开关
 // 实测一次 run_code 执行里有两回落后到一百四十像素上下，正好把新出现的思考推出视野
 export const DEFAULT_FOLLOW_ON_APPEAR = true
 
 // 发送气泡的形变：提交那一下整张输入卡片收成落点那条气泡。默认开着
 export const DEFAULT_SEND_FLIGHT = true
+
+// 普通正文和展开的思考内容逐字淡入
+export const DEFAULT_TOKEN_FADE = true
 
 // 等读者动手时的系统通知：off 不弹，unfocused 只在窗口没聚焦时弹，always 任何时候都弹
 export type AskNotifyMode = "off" | "unfocused" | "always"
@@ -75,10 +78,12 @@ export interface Config {
     composerGlass: Volatile<boolean>
     // 文件变更行的 +n -m 是否在准备态就显示，并跟着流式内容增长
     liveDiff: Volatile<boolean>
-    // 工具调用与思考行第一次出现时是否把滚动位置补到底
+    // 输出增长和开合后的辅助跟随
     followOnAppear: Volatile<boolean>
     // 发送那一下是否整张输入卡片收成落点那条气泡（形变）
     sendFlight: Volatile<boolean>
+    // 只对新增文字生效，切换开关不回放现有内容
+    tokenFade: Volatile<boolean>
     // 等读者动手时是否弹系统通知，以及什么时候弹
     notifyAsk: Volatile<AskNotifyMode>
     // 任务结束时是否弹系统通知，以及什么时候弹。它与上一条共用卡片上那一个控件
@@ -95,6 +100,7 @@ export const Config = Schema.object({
     liveDiff: Schema.boolean().default(DEFAULT_LIVE_DIFF).volatile(),
     followOnAppear: Schema.boolean().default(DEFAULT_FOLLOW_ON_APPEAR).volatile(),
     sendFlight: Schema.boolean().default(DEFAULT_SEND_FLIGHT).volatile(),
+    tokenFade: Schema.boolean().default(DEFAULT_TOKEN_FADE).volatile(),
     notifyAsk: Schema.union(["off", "unfocused", "always"] as const).default(DEFAULT_ASK_NOTIFY).volatile(),
     notifyDone: Schema.union(["off", "unfocused", "always"] as const).default(DEFAULT_DONE_NOTIFY).volatile(),
 })

@@ -5,6 +5,7 @@
  * 所以这一处去量它。只在读者打开这个开关时安装（见 index.tsx 的 syncGlass），要量的只有两个盒子：
  * 座位与卡片各挂一个 ResizeObserver，另有一个 MutationObserver 认座位出现与消失（切会话时整棵子树会重建）
  */
+import {motion} from "../motion/scheduler"
 import {
     GLASS_ADD_ATTRIBUTE, GLASS_BOTTOM_VARIABLE, GLASS_PRIMARY_ATTRIBUTE, GLASS_STOP_ATTRIBUTE,
     GLASS_TOP_VARIABLE,
@@ -22,7 +23,7 @@ const ADD_SELECTOR = `button[aria-haspopup="listbox"]`
 // 装上这一处，返回卸下观察者与清掉写过属性的把手
 export function installComposerGlass(): () => void {
     const observedSeatSet = new Set<HTMLElement>()
-    let reconcileScheduled = false
+    const motionScope = motion.createScope("glass", "layout")
     let disposed = false
 
     // 量一次座位：卡片在就写两条边并认一次那几枚按钮，不在就清掉（缺口回退成零高，也就是整块底）
@@ -73,19 +74,10 @@ export function installComposerGlass(): () => void {
     }
 
     // 对账排到下一帧、一帧最多一次：这一处在折叠与流式这些 DOM 高频变动的时刻被叫醒，别让它一帧里查好几遍文档
-    const scheduleReconcile = (): void => {
-        if (reconcileScheduled || disposed) return
-        reconcileScheduled = true
-        requestAnimationFrame(() => {
-            reconcileScheduled = false
-            reconcileSeats()
-        })
-    }
-
     const mutationObserver = new MutationObserver((records) => {
         for (const record of records) {
             if (![...record.addedNodes, ...record.removedNodes].some(touchesGlass)) continue
-            scheduleReconcile()
+            motionScope.schedule(reconcileSeats)
             return
         }
     })
@@ -94,6 +86,7 @@ export function installComposerGlass(): () => void {
     mutationObserver.observe(document.body, {childList: true, subtree: true})
     return () => {
         disposed = true
+        motionScope.dispose()
         mutationObserver.disconnect()
         resizeObserver.disconnect()
         for (const seat of observedSeatSet) {

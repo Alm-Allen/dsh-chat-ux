@@ -5,6 +5,7 @@
  * 过程组压组根、不压组体，组体自己带滚动条，dsh 的跟随正盯着它
  * 动画按读者看得见的那一段与视口外的那一截分两段跑，速度才不随内容长短变；主线程卡住的那几帧不算进动画时间
  */
+import {motion} from "../motion/scheduler"
 
 import {
     CHAT_FLOW_SELECTOR,
@@ -79,6 +80,7 @@ interface HeightShut {
 // 一次折叠的收尾凭证。收尾要把滚动位置交还给 dsh 的跟随，但那只对本来就贴着底、这中间也没自己出过手的读者成立，
 // 而读者的意图只能从事件上看出来
 interface FoldWatch {
+    readonly control: HTMLElement
     // 折叠开始那一刻读者是不是贴着底部
     readonly atBottom: boolean
     // 这中间读者有没有为滚动出过手
@@ -122,12 +124,18 @@ const markFoldBusy = (): void => {
     foldBusyUntil = performance.now() + ROLL_MS + FOLD_BUSY_GRACE_MS
 }
 
-// 装上折叠时推开下方内容的高度动画，读者点击与程序行串行派发的自动点击都会补；返回值是卸载函数
-export function installFoldGlide(): () => void {
+// 装上折叠时推开下方内容的高度动画，读者点击与程序行串行派发的自动点击都会补
+// afterFold 返回 true 时由输出跟随接管收尾，否则保留原来的贴底恢复
+export function installFoldGlide(afterFold?: (control: HTMLElement) => boolean): () => void {
+    const motionScope = motion.createScope("fold-glide", "interaction")
     if (typeof document === "undefined" || document.body === null) return () => {
     }
 
     let intent: FoldIntent | null = null
+    let expiryTimer = 0
+    let unloaded = false
+    // 卸载时要把还没确认收尾的回调一起跑完
+    const pendingCleanupSet = new Set<() => void>()
     // 收起动画正在跑：这两百毫秒里不接受新的点击，免得两次折叠叠在一起
     let shutting = false
     // 正在把拦下来的那次点击原样交还给 React，那一次不该再被拦
@@ -199,7 +207,8 @@ export function installFoldGlide(): () => void {
      * 收尾晚于点击两百毫秒，读者随时可能在中间接管滚动，而接管的判据只能从事件上取。
      * 落在输入区里的指针与按键不算，那时读者在打字，不是在滚动
      */
-    const watchFold = (atBottom: boolean): FoldWatch => {
+    const watchFold = (control: HTMLElement): FoldWatch => {
+        const atBottom = controlAtBottom(control)
         let moved = false
         const note = (event: Event): void => {
             if (isReaderScrollIntent(event)) moved = true
@@ -211,7 +220,7 @@ export function installFoldGlide(): () => void {
             for (const type of eventTypeList) document.removeEventListener(type, note, true)
         }
         window.setTimeout(stop, FOLD_WATCH_TTL_MS)
-        return {atBottom, moved: () => moved, stop}
+        return {control, atBottom, moved: () => moved, stop}
     }
 
     // 把拦下来的那次点击原样交给 React。重放期间不再拦，也不再起收起动画
@@ -225,20 +234,15 @@ export function installFoldGlide(): () => void {
         }
     }
 
-    /**
-     * 折叠收尾：开始那一刻贴着底部的读者，收尾时把滚动位置交还给 dsh 的跟随
-     *
-     * 折叠是一次量级很大的高度变化，dsh 的跟随会被一次「像读者移动、又没到底」的滚动关掉，
-     * 它自己那个「回到底部」按钮是唯一的重开入口。这里只判这一次交还算不算数，怎么交还在 follow-tail.ts
-     */
+    // 输出跟随接管时由它分别处理会话和组体，关闭时保留原有的贴底恢复
     const handBackFollow = (watch: FoldWatch): void => {
-        if (!watch.atBottom) {
+        if (unloaded || !watch.control.isConnected || watch.moved() || afterFold?.(watch.control) || !watch.atBottom) {
             watch.stop()
             return
         }
         ensureFollowTail({
             // 读者中途自己动了手，这一次交还就作废
-            stillWanted: () => !watch.moved(),
+            stillWanted: () => !unloaded && watch.control.isConnected && !watch.moved(),
             onSettled: () => {
                 watch.stop()
             },
@@ -279,7 +283,7 @@ export function installFoldGlide(): () => void {
             const rawTime = roll.currentTime
             return typeof rawTime === "number" ? rawTime : 0
         }
-        const checkFrameGap = (now: number): void => {
+        const checkFrameGap = ({time: now}: {time: number}): void => {
             if (roll.playState !== "running") return
             const gap = lastFrameAt === 0 ? 0 : now - lastFrameAt
             if (gap > FRAME_GAP_LIMIT_MS) {
@@ -294,9 +298,9 @@ export function installFoldGlide(): () => void {
             }
             lastFrameAt = now
             lastTime = readCurrentTime()
-            requestAnimationFrame(checkFrameGap)
+            motionScope.schedule(checkFrameGap, "update")
         }
-        requestAnimationFrame(checkFrameGap)
+        motionScope.schedule(checkFrameGap, "update")
     }
 
     /**
@@ -307,11 +311,13 @@ export function installFoldGlide(): () => void {
      * 说明这次点击确实没有折叠，只好撤回原样
      */
     const confirmCollapsed = (settled: () => boolean, done: () => void, attempt = 0): void => {
-        if (settled() || attempt >= SHUT_CONFIRM_FRAMES) {
+        if (unloaded || settled() || attempt >= SHUT_CONFIRM_FRAMES) {
             done()
             return
         }
-        requestAnimationFrame(() => {
+        pendingCleanupSet.add(done)
+        motionScope.schedule(() => {
+            pendingCleanupSet.delete(done)
             confirmCollapsed(settled, done, attempt + 1)
         })
     }
@@ -411,31 +417,22 @@ export function installFoldGlide(): () => void {
     // 把排到的那次展开意图落到动画上
     const applyPendingOpen = (): void => {
         const pendingIntent = intent
+        if (pendingIntent === null) return
+        const {groupRoot, groupBody, control, watch, takenAt, collapsedHeight} = pendingIntent
+        const body = groupBody ?? expandedBodyOf(control)
+        const expired = Date.now() - takenAt >= INTENT_TTL_MS
+        // 同一控件可能先换图标，后挂正文
+        if (!expired && (body === null || body.hasAttribute("hidden"))) return
+        observer.disconnect()
+        window.clearTimeout(expiryTimer)
         intent = null
         pendingIntentUntil = 0
-        if (pendingIntent === null) return
-        const watch = pendingIntent.watch
-        // 这一条路上没有动画，收尾就是把监听撤掉
-        if (Date.now() - pendingIntent.takenAt > INTENT_TTL_MS || reduceMotion()) {
+        if (expired || body === null || reduceMotion()) {
             watch.stop()
             return
         }
-        // 过程组：压组根，不压组体，组体自己带滚动条，dsh 的跟随正盯着它
-        if (pendingIntent.groupRoot !== null && pendingIntent.groupBody !== null) {
-            if (pendingIntent.groupBody.hasAttribute("hidden")) {
-                watch.stop()
-                return
-            }
-            settleAfterFold(watch, rollOpen(pendingIntent.groupRoot, pendingIntent.collapsedHeight))
-            return
-        }
-        const body = expandedBodyOf(pendingIntent.control)
-        if (body === null) {
-            watch.stop()
-            return
-        }
-        // DisclosureRow：展开体是普通块级，压多少露出多少
-        settleAfterFold(watch, rollOpen(body, 0))
+        // 组体有自己的滚动条，过程组压组根，普通行压展开体
+        settleAfterFold(watch, rollOpen(groupRoot ?? body, collapsedHeight))
     }
 
     const onClick = (event: Event): void => {
@@ -464,6 +461,8 @@ export function installFoldGlide(): () => void {
             return
         }
         // 上一轮展开方向的等待作废，它挂着的意图监听要跟着撤掉
+        observer.disconnect()
+        window.clearTimeout(expiryTimer)
         intent?.watch.stop()
         intent = null
         pendingIntentUntil = 0
@@ -486,9 +485,15 @@ export function installFoldGlide(): () => void {
                 groupBody,
                 groupRoot,
                 collapsedHeight: groupRoot?.getBoundingClientRect().height ?? 0,
-                watch: watchFold(controlAtBottom(control)),
+                watch: watchFold(control),
                 takenAt: Date.now(),
             }
+            const watchRoot = groupRoot ?? control.closest(DISCLOSURE_HEADER_SELECTOR)?.parentElement
+                ?? control.closest(CHAT_FLOW_SELECTOR) ?? control
+            observer.observe(watchRoot, {
+                childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"],
+            })
+            expiryTimer = window.setTimeout(applyPendingOpen, INTENT_TTL_MS + 1)
             pendingIntentUntil = performance.now() + INTENT_TTL_MS
             return
         }
@@ -497,7 +502,7 @@ export function installFoldGlide(): () => void {
         event.stopPropagation()
         event.preventDefault()
         shutting = true
-        const watch = watchFold(controlAtBottom(control))
+        const watch = watchFold(control)
         const collapsed = groupBody !== null
             ? (): boolean => groupBody.hasAttribute("hidden")
             : (): boolean => !body.isConnected
@@ -515,11 +520,12 @@ export function installFoldGlide(): () => void {
 
     const observer = new MutationObserver(applyPendingOpen)
     document.addEventListener("click", onClick, true)
-    // hidden 也要观察：过程组的开合是 setAttribute("hidden", "until-found")，只有属性变化，
-    // 不带 attributeFilter 就收不到。别处的 hidden 切换多在 intent 为 null 时到达，直接返回，成本可以忽略
-    observer.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"]})
-
     return () => {
+        unloaded = true
+        for (const cleanup of pendingCleanupSet) cleanup()
+        pendingCleanupSet.clear()
+        motionScope.dispose()
+        window.clearTimeout(expiryTimer)
         document.removeEventListener("click", onClick, true)
         observer.disconnect()
         intent?.watch.stop()

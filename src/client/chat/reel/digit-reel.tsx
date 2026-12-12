@@ -7,6 +7,7 @@
  * 命中率胶囊、上下文占用的百分比、文件变更行行尾那两个 +n 与 -m 都用它；颜色不在这一截里，它不写 color，
  * 从调用方挂在外面那一层继承，段标记与段内位置也归调用方写
  */
+import {motion} from "../motion/scheduler"
 import {useState} from "react"
 import type {CSSProperties, ReactElement} from "react"
 import {
@@ -78,6 +79,8 @@ interface DigitProps {
 // 这一位现在的数字，以及正在退场的那个
 interface ReelPair {
     shown: number
+    // 压力过高时这一位直接换字，不播退场
+    skipAnimation: boolean
     // 上一个数字；首帧挂载时是 null
     previous: number | null
 }
@@ -86,17 +89,20 @@ interface ReelPair {
 function Digit({digit, place}: DigitProps): ReactElement {
     // 读数一变就把原来那个挪到「上一个」的位置，新数字接替它。key 用的是数字本身，所以没变的那一位
     // 不会重新挂载、也就不会播动画：读数一变就让每位都弹，看着像一直在抽
-    const [reelPair, setReelPair] = useState<ReelPair>({shown: digit, previous: null})
-    if (reelPair.shown !== digit) setReelPair({shown: digit, previous: reelPair.shown})
-    const staggerStyle: CSSProperties = {animationDelay: String(place * REEL_STAGGER_MS) + "ms"}
+    const [reelPair, setReelPair] = useState<ReelPair>(() => ({shown: digit, previous: null, skipAnimation: motion.overloaded()}))
+    if (reelPair.shown !== digit) {
+        const skipAnimation = motion.overloaded()
+        setReelPair({shown: digit, previous: skipAnimation ? null : reelPair.shown, skipAnimation})
+    }
+    const reelAnimationStyle: CSSProperties = reelPair.skipAnimation ? {animation: "none"} : {animationDelay: String(place * REEL_STAGGER_MS) + "ms"}
     return (
         <span className={REEL_SLOT_CLASS}>
 			{reelPair.previous !== null && (
-                <span key={"was-" + String(reelPair.previous)} className={REEL_WAS_CLASS} style={staggerStyle}>
+                <span key={"was-" + String(reelPair.previous)} className={REEL_WAS_CLASS} style={reelAnimationStyle}>
 					{reelPair.previous}
 				</span>
             )}
-            <span key={"now-" + String(reelPair.shown)} className={REEL_CELL_CLASS} style={staggerStyle}>
+            <span key={"now-" + String(reelPair.shown)} className={REEL_CELL_CLASS} style={reelAnimationStyle}>
 				{digit}
 			</span>
 		</span>

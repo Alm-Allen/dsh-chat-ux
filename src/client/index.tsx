@@ -4,11 +4,16 @@
  * DSH 通过 exports["./client"] 加载这个模块，产物由 tsc -p tsconfig.client.json 加上
  * scripts/wrap-client.cjs 生成，后者把 CommonJS 产物包成客户端模块加载器要求的那个单文件 bundle。
  *
- * 读者看得见的一切都归这一半：聊天区样式表、思考行、过程组与程序行的自动开合、折叠过渡、插入符位移过渡、
- * 输入框玻璃、轨迹视图里收掉输入区、工作步骤展示的默认档位，以及插件管理页的配置卡片。
+ * 读者看得见的一切都归这一半：聊天区样式表、思考行、过程组与程序行的自动开合、程序行数量的蓝色与数字跳动、
+ * 折叠过渡、插入符位移过渡、输入框玻璃、输出跟随、token 淡入、轨迹视图里收掉输入区、工作步骤展示的默认档位，
+ * 以及插件管理页的配置卡片。
  * 它还读 dsh-chat-ux 这一行的共享 config form，这一页上改的值就是这样到达效果里的，不用刷新
  */
 import type {Context as ClientContext} from "@deepseek-ai/cordis"
+import {installTokenFade} from "./chat/token/token-fade"
+import {exceedsFadeSpeed} from "./chat/token/token-speed"
+import type {SessionSpeed} from "./chat/token/token-speed"
+import {useLayoutEffect} from "react"
 import {installCaretMotion} from "./chat/caret/caret-motion"
 import type {CaretMotionMode} from "./chat/caret/caret-motion"
 import {installAskNotify} from "./chat/notify/ask-notify"
@@ -20,10 +25,12 @@ import {installComposerGlass} from "./chat/composer-glass/composer-glass"
 import {GLASS_ATTRIBUTE} from "./chat/composer-glass/composer-glass-styles"
 import {installContextMeterPie} from "./chat/context-meter/context-meter-pie"
 import {installFileMutationRow} from "./chat/file-mutation/file-mutation-row"
+import {installProgramCountReel} from "./chat/program-count/program-count-reel"
 import type {NativeSlots} from "./chat/native-entry"
 import {installTeamToggle} from "./chat/team-toggle"
 import {installReportSection, type TimelineSidebar} from "./chat/timeline/report-section"
 import {installCallAppearFollow} from "./chat/follow/call-appeared"
+import type {CallAppearFollowHandle} from "./chat/follow/call-appeared"
 import {installFoldGlide} from "./chat/fold/fold-glide"
 import {createFoldWatch} from "./chat/fold/fold-observers"
 import {installProcessFold} from "./chat/fold/process-fold"
@@ -35,6 +42,7 @@ import {
     DEFAULT_ASK_NOTIFY, DEFAULT_AUTO_FOLD, DEFAULT_CARET_MOTION, DEFAULT_COMPOSER_GLASS,
     DEFAULT_CONTEXT_PIE, DEFAULT_DONE_NOTIFY, DEFAULT_FOLLOW_ON_APPEAR, DEFAULT_LIVE_DIFF,
     DEFAULT_SEND_FLIGHT,
+    DEFAULT_TOKEN_FADE,
 } from "./settings/settings-scope"
 import type {ChatUxSection, ConfigForm, LocaleLike} from "./settings/settings-scope"
 import {applyTranscriptViewDefault} from "./settings/transcript-default"
@@ -68,6 +76,10 @@ export function apply(ctx: ClientContext): void {
         document.head.appendChild(style)
         return () => style.remove()
     }, "dsh-chat-ux: chat-area stylesheet")
+
+    // 程序行的 ×N 不是座位，dsh 只把它写成标题行里的一段文本。这里给它补颜色，
+    // 并把视觉数字交给 DigitReel；不跟自动开合开关走，关掉开合也照旧生效
+    ctx.effect(() => installProgramCountReel(), "dsh-chat-ux: program count reel")
 
     // 这一份镜像在每一轮效果里现读，所以插件管理页上改完不必重新安装任何东西，也不会丢掉正在跑的定时器。
     // 平台把原来的 settings scope 换成了按 Host 条目 id 取的共享表单。
@@ -179,18 +191,47 @@ export function apply(ctx: ClientContext): void {
         else startDoneNotify()
     }
 
-    let followDispose: (() => void) | null = null
+    let followHandle: CallAppearFollowHandle | null = null
     const syncFollow = (): void => {
         if (!settings.followOn) {
-            followDispose?.()
-            followDispose = null
+            followHandle?.dispose()
+            followHandle = null
             return
         }
-        if (followDispose !== null) return
-        followDispose = installCallAppearFollow()
+        if (followHandle !== null) return
+        followHandle = installCallAppearFollow()
     }
+    let tokenFadeDispose: (() => void) | null = null
+    let fadeEnabled = false
+    let fastSession = false
+    const syncTokenFade = (): void => {
+        if (fadeEnabled && !fastSession) {
+            tokenFadeDispose ??= installTokenFade()
+        } else {
+            tokenFadeDispose?.()
+            tokenFadeDispose = null
+        }
+    }
+    // 只订阅输入区所在会话的统计，不在逐字追加时读取 DOM 或计算速度
+    services.slots.inject("conversation.composer.dock", () => services.slots.register({
+        name: "conversation.composer.dock", id: "chat-ux-token-speed", order: 2, locale: "chat",
+    }, function TokenSpeed({useProjection}: {useProjection(key: "sessionStats"): SessionSpeed | undefined}) {
+        const fast = exceedsFadeSpeed(useProjection("sessionStats"))
+        useLayoutEffect(() => {
+            if (!fast) return
+            fastSession = true
+            syncTokenFade()
+            return () => {
+                fastSession = false
+                syncTokenFade()
+            }
+        }, [fast])
+        return null
+    }))
     const syncSettings = (): void => {
         const value = scope.getSnapshot().value
+        fadeEnabled = value?.tokenFade ?? DEFAULT_TOKEN_FADE
+        syncTokenFade()
         settings.autoFold = value?.autoFold ?? DEFAULT_AUTO_FOLD
         settings.caret = value?.caretMotion ?? DEFAULT_CARET_MOTION
         settings.pie = value?.contextPie ?? DEFAULT_CONTEXT_PIE
@@ -214,6 +255,10 @@ export function apply(ctx: ClientContext): void {
         }),
         "dsh-chat-ux: settings mirror",
     )
+    ctx.effect(() => () => {
+        fadeEnabled = false
+        syncTokenFade()
+    }, "dsh-chat-ux: token fade")
     ctx.effect(() => caret.dispose, "dsh-chat-ux: caret motion")
     ctx.effect(
         () => {
@@ -262,8 +307,8 @@ export function apply(ctx: ClientContext): void {
         () => {
             syncFollow()
             return () => {
-                followDispose?.()
-                followDispose = null
+                followHandle?.dispose()
+                followHandle = null
             }
         },
         "dsh-chat-ux: follow on appear",
@@ -272,7 +317,11 @@ export function apply(ctx: ClientContext): void {
     // 折叠时下方内容直接瞬移，读者看不出推开这件事。展开体自己是卸掉的，CSS 没有可过渡的旧值，
     // 所以这一处从 DOM 之外接管：动真实高度，让布局逐帧长出来、逐帧收回去，收起方向靠拦下那次点击
     // 把展开体留在展开态，压到终点再放行。只认点击，流式追加与自动开合都不受影响
-    ctx.effect(() => installFoldGlide(), "dsh-chat-ux: fold glide")
+    ctx.effect(() => installFoldGlide(control => {
+        if (followHandle === null) return false
+        followHandle.afterFold(control)
+        return true
+    }), "dsh-chat-ux: fold glide")
 
     // 发送气泡的形变：读者按下发送以后，整张输入卡片（连工具栏与草稿）收成落点那条气泡。开关关掉时
     // 连起点都不量
