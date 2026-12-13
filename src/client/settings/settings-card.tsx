@@ -20,7 +20,7 @@ import {CARD_CLASS} from "./config-card-styles"
 import {
     DEFAULT_ASK_NOTIFY, DEFAULT_AUTO_FOLD, DEFAULT_CARET_MOTION, DEFAULT_COMPOSER_GLASS,
     DEFAULT_CONTEXT_PIE, DEFAULT_DONE_NOTIFY, DEFAULT_FOLLOW_ON_APPEAR, DEFAULT_HIT_REEL,
-    DEFAULT_LIVE_DIFF, DEFAULT_SEND_FLIGHT, DEFAULT_TOKEN_FADE,
+    DEFAULT_LIVE_DIFF, DEFAULT_SEND_FLIGHT,
 } from "./settings-scope"
 import type {ChatUxSection, ConfigForm, LocaleLike} from "./settings-scope"
 
@@ -32,7 +32,6 @@ const CONTEXT_PIE_FIELD = "contextPie"
 const COMPOSER_GLASS_FIELD = "composerGlass"
 const LIVE_DIFF_FIELD = "liveDiff"
 const FOLLOW_FIELD = "followOnAppear"
-const TOKEN_FADE_FIELD = "tokenFade"
 const SEND_FLIGHT_FIELD = "sendFlight"
 // 通知这一行管两个字段：读者动手时的提问/审批，与任务结束。控件只有一个，
 // 改动时两个字段一起写，于是「关掉通知」是一下子关掉两条通道
@@ -59,8 +58,6 @@ interface Copy {
     glassHint: string
     liveDiffLabel: string
     liveDiffHint: string
-    tokenFadeLabel: string
-    tokenFadeHint: string
     sendFlightLabel: string
     sendFlightHint: string
     notifyLabel: string
@@ -107,8 +104,6 @@ const ZH_COPY: Copy = {
     liveDiffHint:
         "直接调用写入或编辑时，行尾那两个 +n -m 在内容还在流进来时就开始长，不必等整段写完才一起跳出来。"
         + "数字一变，变了的那一位会像读数那样在原地弹到新值。",
-    tokenFadeLabel: "Token 淡入",
-    tokenFadeHint: "回复正文和展开的思考内容逐字淡入。会话平均输出速度超过 170 tok/s 时暂停淡入。代码、表格和工具输出直接显示。",
     sendFlightLabel: "发送气泡形变",
     sendFlightHint:
         "发出之后，一块与输入框同形同色的方块从输入框上沿升起，带在里面的就是刚发的那句话，一边收窄一边折行、"
@@ -168,8 +163,6 @@ const EN_COPY: Copy = {
         "When you write or edit a file directly, the +n -m at the end of the row starts growing while the content "
         + "is still streaming, instead of appearing only once it finishes. A digit that changes pops to its new value "
         + "the way the readouts do.",
-    tokenFadeLabel: "Token fade-in",
-    tokenFadeHint: "Fade in replies and expanded reasoning character by character. Pauses when the session average exceeds 170 tok/s. Code, tables and tool output appear immediately.",
     sendFlightLabel: "Send bubble morph",
     sendFlightHint:
         "Once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed. "
@@ -237,7 +230,6 @@ export function ChatUxConfigCard({scope, locale, view}: ChatUxConfigCardProps): 
     const liveDiffOn = storedLiveDiff(snapshot.value)
     const caretMode = storedCaret(snapshot.value)
     const sendFlightOn = storedSendFlight(snapshot.value)
-    const tokenFadeOn = storedTokenFade(snapshot.value)
     const notifyMode = storedNotify(snapshot.value)
 
     const unavailable = snapshot.status === "unavailable"
@@ -426,14 +418,6 @@ export function ChatUxConfigCard({scope, locale, view}: ChatUxConfigCardProps): 
                     onChange={(next: boolean) => void writeField(SEND_FLIGHT_FIELD, next, storedSendFlight)}
                 />
             ))}
-            {rowChrome(TOKEN_FADE_FIELD, copy.tokenFadeLabel, copy.tokenFadeHint, (
-                <Switch
-                    checked={tokenFadeOn}
-                    disabled={controlsDisabled}
-                    label={copy.tokenFadeLabel}
-                    onChange={(next: boolean) => void writeField(TOKEN_FADE_FIELD, next, storedTokenFade)}
-                />
-            ))}
 
             {saveFailed && <p className={CARD_CLASS.failed} role="status">{copy.failed}</p>}
         </div>
@@ -471,9 +455,6 @@ function storedCaret(value: ChatUxSection | undefined): CaretMotionMode {
 
 function storedSendFlight(value: ChatUxSection | undefined): boolean {
     return value?.sendFlight ?? DEFAULT_SEND_FLIGHT
-}
-function storedTokenFade(value: ChatUxSection | undefined): boolean {
-    return value?.tokenFade ?? DEFAULT_TOKEN_FADE
 }
 
 // 控件显示的档位。两个字段理论上可以不同（旧版本的配置里只有 ask 这一个），

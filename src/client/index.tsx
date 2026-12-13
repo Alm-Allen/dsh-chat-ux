@@ -10,10 +10,6 @@
  * 它还读 dsh-chat-ux 这一行的共享 config form，这一页上改的值就是这样到达效果里的，不用刷新
  */
 import type {Context as ClientContext} from "@deepseek-ai/cordis"
-import {installTokenFade} from "./chat/token/token-fade"
-import {exceedsFadeSpeed} from "./chat/token/token-speed"
-import type {SessionSpeed} from "./chat/token/token-speed"
-import {useLayoutEffect} from "react"
 import {installCaretMotion} from "./chat/caret/caret-motion"
 import type {CaretMotionMode} from "./chat/caret/caret-motion"
 import {installAskNotify} from "./chat/notify/ask-notify"
@@ -42,7 +38,6 @@ import {
     DEFAULT_ASK_NOTIFY, DEFAULT_AUTO_FOLD, DEFAULT_CARET_MOTION, DEFAULT_COMPOSER_GLASS,
     DEFAULT_CONTEXT_PIE, DEFAULT_DONE_NOTIFY, DEFAULT_FOLLOW_ON_APPEAR, DEFAULT_LIVE_DIFF,
     DEFAULT_SEND_FLIGHT,
-    DEFAULT_TOKEN_FADE,
 } from "./settings/settings-scope"
 import type {ChatUxSection, ConfigForm, LocaleLike} from "./settings/settings-scope"
 import {applyTranscriptViewDefault} from "./settings/transcript-default"
@@ -201,37 +196,8 @@ export function apply(ctx: ClientContext): void {
         if (followHandle !== null) return
         followHandle = installCallAppearFollow()
     }
-    let tokenFadeDispose: (() => void) | null = null
-    let fadeEnabled = false
-    let fastSession = false
-    const syncTokenFade = (): void => {
-        if (fadeEnabled && !fastSession) {
-            tokenFadeDispose ??= installTokenFade()
-        } else {
-            tokenFadeDispose?.()
-            tokenFadeDispose = null
-        }
-    }
-    // 只订阅输入区所在会话的统计，不在逐字追加时读取 DOM 或计算速度
-    services.slots.inject("conversation.composer.dock", () => services.slots.register({
-        name: "conversation.composer.dock", id: "chat-ux-token-speed", order: 2, locale: "chat",
-    }, function TokenSpeed({useProjection}: {useProjection(key: "sessionStats"): SessionSpeed | undefined}) {
-        const fast = exceedsFadeSpeed(useProjection("sessionStats"))
-        useLayoutEffect(() => {
-            if (!fast) return
-            fastSession = true
-            syncTokenFade()
-            return () => {
-                fastSession = false
-                syncTokenFade()
-            }
-        }, [fast])
-        return null
-    }))
     const syncSettings = (): void => {
         const value = scope.getSnapshot().value
-        fadeEnabled = value?.tokenFade ?? DEFAULT_TOKEN_FADE
-        syncTokenFade()
         settings.autoFold = value?.autoFold ?? DEFAULT_AUTO_FOLD
         settings.caret = value?.caretMotion ?? DEFAULT_CARET_MOTION
         settings.pie = value?.contextPie ?? DEFAULT_CONTEXT_PIE
@@ -255,10 +221,6 @@ export function apply(ctx: ClientContext): void {
         }),
         "dsh-chat-ux: settings mirror",
     )
-    ctx.effect(() => () => {
-        fadeEnabled = false
-        syncTokenFade()
-    }, "dsh-chat-ux: token fade")
     ctx.effect(() => caret.dispose, "dsh-chat-ux: caret motion")
     ctx.effect(
         () => {

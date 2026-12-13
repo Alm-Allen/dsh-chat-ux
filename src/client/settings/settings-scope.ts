@@ -35,9 +35,6 @@ export const DEFAULT_FOLLOW_ON_APPEAR = true
 // 发送那一下，整张输入卡片收成落点那条气泡。关掉时气泡直接出现在那里
 export const DEFAULT_SEND_FLIGHT = true
 
-// 普通正文和展开的思考内容逐字淡入
-export const DEFAULT_TOKEN_FADE = true
-
 // 等读者动手时的系统通知。默认一律弹：它停下来等你这件事本身就要紧，不挑窗口在不在前台
 export const DEFAULT_ASK_NOTIFY: AskNotifyMode = "always"
 
@@ -63,8 +60,6 @@ export interface ChatUxSection {
     followOnAppear?: boolean
     // 发送那一下是否整张输入卡片收成落点那条气泡（形变）
     sendFlight?: boolean
-    // 只对新增文字生效，切换开关不回放现有内容
-    tokenFade?: boolean
     // 等读者动手时的系统通知档位。关掉时一条都不弹
     notifyAsk?: AskNotifyMode
     // 任务结束时的系统通知档位。与上一条共用同一个控件

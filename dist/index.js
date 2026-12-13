@@ -25,8 +25,6 @@ export const DEFAULT_LIVE_DIFF = true;
 export const DEFAULT_FOLLOW_ON_APPEAR = true;
 // 发送气泡的形变：提交那一下整张输入卡片收成落点那条气泡。默认开着
 export const DEFAULT_SEND_FLIGHT = true;
-// 普通正文和展开的思考内容逐字淡入
-export const DEFAULT_TOKEN_FADE = true;
 // 默认一律弹。三档里「关闭」与「未聚焦时」都留给了不想被它打断的人
 export const DEFAULT_ASK_NOTIFY = "always";
 // 任务结束时的系统通知。卡片上与上一条共用同一个三档控件（那个控件同时写这两个字段），
@@ -42,7 +40,6 @@ export const Config = Schema.object({
     liveDiff: Schema.boolean().default(DEFAULT_LIVE_DIFF).volatile(),
     followOnAppear: Schema.boolean().default(DEFAULT_FOLLOW_ON_APPEAR).volatile(),
     sendFlight: Schema.boolean().default(DEFAULT_SEND_FLIGHT).volatile(),
-    tokenFade: Schema.boolean().default(DEFAULT_TOKEN_FADE).volatile(),
     notifyAsk: Schema.union(["off", "unfocused", "always"]).default(DEFAULT_ASK_NOTIFY).volatile(),
     notifyDone: Schema.union(["off", "unfocused", "always"]).default(DEFAULT_DONE_NOTIFY).volatile(),
 });
