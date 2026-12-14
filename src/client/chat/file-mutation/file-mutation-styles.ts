@@ -90,6 +90,9 @@ body {
 /* 行尾那一小截挤在摘要的省略号之外，所以自己带一份同款字级；两个数字之间留一道固定的缝，
    比空格宽，免得 "+12" 和 "-3" 挨成一个数 */
 .${FILE_SUFFIX_CLASS} {
+  /* 小号等宽字与路径的基线补偿由整组承担，避免给每个读数单独加半像素变换 */
+  position: relative;
+  top: 0.5px;
   flex: none;
   display: inline-flex;
   align-items: baseline;
@@ -102,7 +105,6 @@ body {
   font-family: var(--ds-font-family-code);
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
-  transform: translateY(0.5px);
 }
 
 /* 行尾那两个数是数字滚动（见 ../reel/digit-reel），字号与槽高都按这一行的口径重写：reel 自带的是
@@ -110,6 +112,7 @@ body {
    数字会浮到与旁边那个 3KB 不在一条线上）。选择器比 reel 那一份多两层，所以不靠 ALL_CSS 里的先后取胜 */
 .${FILE_SUFFIX_CLASS} .${FILE_STAT_CLASS} .${REEL_TEXT_CLASS} {
   --dsh-chat-ux-reel-cell: calc(24px + var(--dsh-content-font-delta, 0px));
+  --dsh-chat-ux-reel-rise: 4px;
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px);
 }
 

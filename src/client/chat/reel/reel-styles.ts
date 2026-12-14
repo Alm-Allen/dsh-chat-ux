@@ -1,9 +1,6 @@
 /**
  * 数字滚动自己的样式：变了的那一位原地弹一下，一位上最多两个数字落在同一个槽位上各播一段短动画，
- * 新的从下方 6px 处淡入、旧的朝反方向淡出，两条同用一条带过冲的曲线。
- *
- * 位移只有 6px，那 45% 的过冲也就是 2.7px，槽位四周接得住，不需要裁切窗口；两条动画里只有 transform
- * 与 opacity，一件非合成属性的活都没有。
+ * 新的从下方淡入，旧的朝反方向淡出，两条只动 transform 与 opacity，共用一条带过冲的曲线
  * 接管那一处：原文本留在 DOM 里、读屏照旧读得到，只让开视觉位置，滚动那一截挂在同一父节点下
  */
 
@@ -12,24 +9,21 @@
 // 一位数字的位移只有 6px，时间一短就只剩一次闪烁；时长与起手延后是一对，一起改
 export const REEL_TURN_MS = 500
 
-// 高频那一档，配着节拍用：调用方（file-mutation-row 的 usePacedTotals）把换数压到比这一轮完整周期还长
-// （220 ms 落回来加低位最多 70 ms 起手，节拍 300 ms），每一轮动画才走得完整。500 ms 那一档做不到——
-// 读数每一两百毫秒就跳一次，一位上会挂着一串残影，读数糊在一起
+// 文件变更行的流式读数要在下一次换数前落定
 export const REEL_TURN_FAST_MS = 220
 
-// 低位比高位晚这么多起手，动起来的次序从左往右；同样对齐那张参考卡
-export const REEL_STAGGER_MS = 70
+export function reelDelayMs(place: number, diff: boolean): number {
+    if (diff) return Math.min(place * 15, 60)
+    return place * 70
+}
 
-// 进场的起点：从下方这么多像素落回来
-const REEL_RISE = "6px"
-
-// 那一条曲线：中段冲过终点、末尾弹回来；过冲量是位移的 45%，所以位移必须小
+// 中段冲过终点、末尾弹回来
 const REEL_EASE = "cubic-bezier(0.34, 1.45, 0.64, 1)"
 
 // 这一截的容器：几位数字、小数点与百分号并排
 export const REEL_TEXT_CLASS = "dsh-chat-ux-reel-text"
 
-// 高频那一档挂在这一截的容器上：时长经自定义属性往下传，内联 style 定不了关键帧的时长
+// 快档挂在数字位上，让同一位的新旧数字使用相同的时长
 export const REEL_FAST_CLASS = "dsh-chat-ux-reel-fast"
 
 // 一位数占的槽位：现在的数字在文档流里，上一个压在它上面
@@ -61,6 +55,7 @@ export const REEL_CSS = `
    与上下文占用）本来就都是「次级文字再减一档」，与 dsh 在那两处的表达式同值 */
 .${REEL_TEXT_CLASS} {
   --dsh-chat-ux-reel-cell: 20px;
+  --dsh-chat-ux-reel-rise: 6px;
   --dsh-chat-ux-reel-turn: ${REEL_TURN_MS}ms;
   display: inline-flex;
   align-items: center;
@@ -68,7 +63,7 @@ export const REEL_CSS = `
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
 }
 
-/* 高频那一档：只换时长，位移、曲线与错峰起手都不动 */
+/* 文件行数在流式阶段换字时使用快档 */
 .${REEL_FAST_CLASS} {
   --dsh-chat-ux-reel-turn: ${REEL_TURN_FAST_MS}ms;
 }
@@ -113,7 +108,7 @@ export const REEL_CSS = `
 
 @keyframes dsh-chat-ux-reel-in {
   from {
-	transform: translateY(${REEL_RISE});
+	transform: translateY(var(--dsh-chat-ux-reel-rise));
 	opacity: 0;
   }
   to {
@@ -128,7 +123,7 @@ export const REEL_CSS = `
 	opacity: 1;
   }
   to {
-	transform: translateY(-${REEL_RISE});
+	transform: translateY(calc(-1 * var(--dsh-chat-ux-reel-rise)));
 	opacity: 0;
   }
 }

@@ -2396,9 +2396,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.DigitReel = DigitReel;
 const jsx_runtime_1 = require("react/jsx-runtime");
 /**
- * 数字滚动：变了的那一位原地弹一下，新数字从下方 6px 处淡入、旧数字朝反方向淡出，500 ms，低位比高位晚 70 ms 起手。
- *
- * 位移固定 6px、不参与排版，也不问元素任何尺寸，所以不可能停歪，更不需要知道「一格有多高」这个数。
+ * 只有变了的那一位弹动，新数字从下方淡入，旧数字向上淡出，位移与行高无关
  * 整枚刚挂上（刷新页面、切会话、上下文占用的第一帧）与位数变了新长出来的那一位也照弹：没有上一个数字就
  * 只有新数字进场，这正是「换了会话，读数跳了一下」那一下。
  * 命中率胶囊、上下文占用的百分比、文件变更行行尾那两个 +n 与 -m 都用它；颜色不在这一截里，它不写 color，
@@ -2411,28 +2409,31 @@ const reel_styles_1 = require("./reel-styles");
 const READING_PATTERN = /^(\d{1,6})(?:\.(\d))?$/;
 // 这一截读数：开着时是数字位加首尾标记，关着时是一段纯文本
 function DigitReel(props) {
-    const { text, prefix = "", suffix = "%", rolling, cadence, spoken } = props;
+    const { text, prefix = "", suffix = "%", rolling, diffPhase, spoken } = props;
     const readingParts = splitReading(text, prefix, suffix);
     // 形状对不上（dsh 那边换了口径）或者读者关掉了这一项时，退回纯文本：这一截照旧是那个读数
     if (!rolling || readingParts === null) {
         return (0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_TEXT_CLASS, children: text });
     }
-    // 时长经自定义属性往下传，不写成内联 style：关键帧那一侧要用 var()，内联只写得了声明值
-    const textClassName = cadence === "fast" ? reel_styles_1.REEL_TEXT_CLASS + " " + reel_styles_1.REEL_FAST_CLASS : reel_styles_1.REEL_TEXT_CLASS;
     const digitCharList = readingParts.integer.split("");
-    return ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("span", { className: textClassName, "aria-hidden": true, children: [prefix !== "" && (0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_STATIC_CLASS, children: prefix }), digitCharList.map((digit, index) => ((0, jsx_runtime_1.jsx)(Digit, { digit: Number(digit), place: index }, digitCharList.length - 1 - index))), readingParts.decimal !== null && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_STATIC_CLASS, children: "." }), (0, jsx_runtime_1.jsx)(Digit, { digit: Number(readingParts.decimal), place: digitCharList.length })] })), suffix !== "" && (0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_STATIC_CLASS, children: suffix })] }), spoken && (0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_SPOKEN_CLASS, children: text })] }));
+    return ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("span", { className: reel_styles_1.REEL_TEXT_CLASS, "aria-hidden": true, children: [prefix !== "" && (0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_STATIC_CLASS, children: prefix }), digitCharList.map((digit, index) => ((0, jsx_runtime_1.jsx)(Digit, { digit: Number(digit), place: index, diffPhase: diffPhase }, digitCharList.length - 1 - index))), readingParts.decimal !== null && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_STATIC_CLASS, children: "." }), (0, jsx_runtime_1.jsx)(Digit, { digit: Number(readingParts.decimal), place: digitCharList.length, diffPhase: diffPhase })] })), suffix !== "" && (0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_STATIC_CLASS, children: suffix })] }), spoken && (0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_SPOKEN_CLASS, children: text })] }));
 }
 // 一个数字位：一个槽位，里头最多两个数字——现在的在文档流里，上一个压在它上面
-function Digit({ digit, place }) {
+function Digit({ digit, place, diffPhase }) {
     // 读数一变就把原来那个挪到「上一个」的位置，新数字接替它。key 用的是数字本身，所以没变的那一位
     // 不会重新挂载、也就不会播动画：读数一变就让每位都弹，看着像一直在抽
-    const [reelPair, setReelPair] = (0, react_1.useState)(() => ({ shown: digit, previous: null, skipAnimation: scheduler_1.motion.overloaded() }));
-    if (reelPair.shown !== digit) {
+    function startTurn(previous) {
         const skipAnimation = scheduler_1.motion.overloaded();
-        setReelPair({ shown: digit, previous: skipAnimation ? null : reelPair.shown, skipAnimation });
+        return { shown: digit, previous: skipAnimation ? null : previous, fast: diffPhase === "live", place, skipAnimation };
     }
-    const reelAnimationStyle = reelPair.skipAnimation ? { animation: "none" } : { animationDelay: String(place * reel_styles_1.REEL_STAGGER_MS) + "ms" };
-    return ((0, jsx_runtime_1.jsxs)("span", { className: reel_styles_1.REEL_SLOT_CLASS, children: [reelPair.previous !== null && ((0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_WAS_CLASS, style: reelAnimationStyle, children: reelPair.previous }, "was-" + String(reelPair.previous))), (0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_CELL_CLASS, style: reelAnimationStyle, children: digit }, "now-" + String(reelPair.shown))] }));
+    const [reelPair, setReelPair] = (0, react_1.useState)(() => startTurn(null));
+    if (reelPair.shown !== digit)
+        setReelPair(startTurn(reelPair.shown));
+    const diff = diffPhase !== undefined;
+    const reelAnimationStyle = reelPair.skipAnimation ? { animation: "none" } : {
+        animationDelay: (0, reel_styles_1.reelDelayMs)(diff ? reelPair.place : place, diff) + "ms",
+    };
+    return ((0, jsx_runtime_1.jsxs)("span", { className: reelPair.fast ? reel_styles_1.REEL_SLOT_CLASS + " " + reel_styles_1.REEL_FAST_CLASS : reel_styles_1.REEL_SLOT_CLASS, children: [reelPair.previous !== null && ((0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_WAS_CLASS, style: reelAnimationStyle, children: reelPair.previous }, "was-" + String(reelPair.previous))), (0, jsx_runtime_1.jsx)("span", { className: reel_styles_1.REEL_CELL_CLASS, style: reelAnimationStyle, children: digit }, "now-" + String(reelPair.shown))] }));
 }
 // 把读数拆成整数部分与那一位小数：先按调用方给的形状削掉首尾那两个不变的标记，再认中间那一段
 // 两个标记都是空串时（行尾统计没有后缀）就是削掉零个字符，所以「有没有标记」这一层不必单独判
@@ -2453,31 +2454,28 @@ function splitReading(text, prefix, suffix) {
 "use strict";
 /**
  * 数字滚动自己的样式：变了的那一位原地弹一下，一位上最多两个数字落在同一个槽位上各播一段短动画，
- * 新的从下方 6px 处淡入、旧的朝反方向淡出，两条同用一条带过冲的曲线。
- *
- * 位移只有 6px，那 45% 的过冲也就是 2.7px，槽位四周接得住，不需要裁切窗口；两条动画里只有 transform
- * 与 opacity，一件非合成属性的活都没有。
+ * 新的从下方淡入，旧的朝反方向淡出，两条只动 transform 与 opacity，共用一条带过冲的曲线
  * 接管那一处：原文本留在 DOM 里、读屏照旧读得到，只让开视觉位置，滚动那一截挂在同一父节点下
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.REEL_CSS = exports.REEL_HOST_CLASS = exports.REEL_TAKEOVER_ATTRIBUTE = exports.REEL_SPOKEN_CLASS = exports.REEL_STATIC_CLASS = exports.REEL_WAS_CLASS = exports.REEL_CELL_CLASS = exports.REEL_SLOT_CLASS = exports.REEL_FAST_CLASS = exports.REEL_TEXT_CLASS = exports.REEL_STAGGER_MS = exports.REEL_TURN_FAST_MS = exports.REEL_TURN_MS = void 0;
+exports.REEL_CSS = exports.REEL_HOST_CLASS = exports.REEL_TAKEOVER_ATTRIBUTE = exports.REEL_SPOKEN_CLASS = exports.REEL_STATIC_CLASS = exports.REEL_WAS_CLASS = exports.REEL_CELL_CLASS = exports.REEL_SLOT_CLASS = exports.REEL_FAST_CLASS = exports.REEL_TEXT_CLASS = exports.REEL_TURN_FAST_MS = exports.REEL_TURN_MS = void 0;
+exports.reelDelayMs = reelDelayMs;
 // 一次弹动多久：常规那一档。两条关键帧的 animation 读的是 --dsh-chat-ux-reel-turn，这个常量就是它在容器上的
 // 默认值，改一处就要改另一处。500 ms 与下面那个 70 ms 都照参考卡取：280 ms 那一版在真机上「动完了但没看见」，
 // 一位数字的位移只有 6px，时间一短就只剩一次闪烁；时长与起手延后是一对，一起改
 exports.REEL_TURN_MS = 500;
-// 高频那一档，配着节拍用：调用方（file-mutation-row 的 usePacedTotals）把换数压到比这一轮完整周期还长
-// （220 ms 落回来加低位最多 70 ms 起手，节拍 300 ms），每一轮动画才走得完整。500 ms 那一档做不到——
-// 读数每一两百毫秒就跳一次，一位上会挂着一串残影，读数糊在一起
+// 文件变更行的流式读数要在下一次换数前落定
 exports.REEL_TURN_FAST_MS = 220;
-// 低位比高位晚这么多起手，动起来的次序从左往右；同样对齐那张参考卡
-exports.REEL_STAGGER_MS = 70;
-// 进场的起点：从下方这么多像素落回来
-const REEL_RISE = "6px";
-// 那一条曲线：中段冲过终点、末尾弹回来；过冲量是位移的 45%，所以位移必须小
+function reelDelayMs(place, diff) {
+    if (diff)
+        return Math.min(place * 15, 60);
+    return place * 70;
+}
+// 中段冲过终点、末尾弹回来
 const REEL_EASE = "cubic-bezier(0.34, 1.45, 0.64, 1)";
 // 这一截的容器：几位数字、小数点与百分号并排
 exports.REEL_TEXT_CLASS = "dsh-chat-ux-reel-text";
-// 高频那一档挂在这一截的容器上：时长经自定义属性往下传，内联 style 定不了关键帧的时长
+// 快档挂在数字位上，让同一位的新旧数字使用相同的时长
 exports.REEL_FAST_CLASS = "dsh-chat-ux-reel-fast";
 // 一位数占的槽位：现在的数字在文档流里，上一个压在它上面
 exports.REEL_SLOT_CLASS = "dsh-chat-ux-reel-slot";
@@ -2501,6 +2499,7 @@ exports.REEL_CSS = `
    与上下文占用）本来就都是「次级文字再减一档」，与 dsh 在那两处的表达式同值 */
 .${exports.REEL_TEXT_CLASS} {
   --dsh-chat-ux-reel-cell: 20px;
+  --dsh-chat-ux-reel-rise: 6px;
   --dsh-chat-ux-reel-turn: ${exports.REEL_TURN_MS}ms;
   display: inline-flex;
   align-items: center;
@@ -2508,7 +2507,7 @@ exports.REEL_CSS = `
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
 }
 
-/* 高频那一档：只换时长，位移、曲线与错峰起手都不动 */
+/* 文件行数在流式阶段换字时使用快档 */
 .${exports.REEL_FAST_CLASS} {
   --dsh-chat-ux-reel-turn: ${exports.REEL_TURN_FAST_MS}ms;
 }
@@ -2553,7 +2552,7 @@ exports.REEL_CSS = `
 
 @keyframes dsh-chat-ux-reel-in {
   from {
-	transform: translateY(${REEL_RISE});
+	transform: translateY(var(--dsh-chat-ux-reel-rise));
 	opacity: 0;
   }
   to {
@@ -2568,7 +2567,7 @@ exports.REEL_CSS = `
 	opacity: 1;
   }
   to {
-	transform: translateY(-${REEL_RISE});
+	transform: translateY(calc(-1 * var(--dsh-chat-ux-reel-rise)));
 	opacity: 0;
   }
 }
@@ -3590,8 +3589,7 @@ function FileMutationRow(props) {
             return streamedTotals(block.name, block.args);
         return patch.added || patch.removed ? { added: patch.added, removed: patch.removed } : null;
     }, [preparing, live, block, patch, hunkList]);
-    // 数字滚动常开，只是流式那两态换一档更短的弹动
-    const cadence = running ? "fast" : undefined;
+    const diffPhase = running ? "live" : "settled";
     // 三个工具都按节拍换数，宁可读数滞后一拍，也让每一轮动画走完整：逐批跟随会让 220 ms 的动画每 48 ms
     // 被下一批参数打断，读数看着像硬切
     const paced = running && nextTotals !== null;
@@ -3627,7 +3625,7 @@ function FileMutationRow(props) {
     // 折叠态那一截由路径（或摘要）、输入大小、增删两个数拼成；路径缺席时另两块照旧显示，原因见上面输入大小那段
     // 行尾那截数字外仍套着 TextShimmer：运行态整行扫光照旧，而它活动期间会把复合子节点另渲染一棵惰性副本
     // （平台契约里那是给纯展示子节点准备的），两份同帧挂载、值同源，动画因此同步，代价是动画期间叠了一层透明度
-    const collapsedContent = !hasSummary && inputSizeText === null && shownTotals === null ? null : ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [hasSummary && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_SEP_CLASS, "aria-hidden": true }), (0, jsx_runtime_1.jsx)("span", { className: summaryClassName(displayRow.state), children: displayRow.errorSummary ?? displayRow.targets.map(({ path, label, from, deleted }, index) => ((0, jsx_runtime_1.jsxs)(react_1.Fragment, { children: [index > 0 && ", ", from !== undefined && from + " → ", linksEnabled && !deleted ? ((0, jsx_runtime_1.jsx)("button", { type: "button", className: file_mutation_styles_1.FILE_LINK_CLASS, value: path, title: path, onClick: onClickFileLink, ...fileMenuProps(path), children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { active: running, children: label }) })) : (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { active: running, children: label })] }, index))) })] })), (inputSizeText !== null || shownTotals !== null) && ((0, jsx_runtime_1.jsxs)("span", { className: file_mutation_styles_1.FILE_SUFFIX_CLASS, children: [inputSizeText !== null && ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { className: file_mutation_styles_1.FILE_STAT_CLASS, active: running, children: inputSizeText })), shownTotals !== null && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { className: file_mutation_styles_1.FILE_STAT_CLASS + " " + file_mutation_styles_1.FILE_ADD_CLASS, active: running, children: (0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: "+" + shownTotals.added, prefix: "+", suffix: "", rolling: true, cadence: cadence, spoken: true }) }), (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { className: file_mutation_styles_1.FILE_STAT_CLASS + " " + file_mutation_styles_1.FILE_DEL_CLASS, active: running, children: (0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: "-" + shownTotals.removed, prefix: "-", suffix: "", rolling: true, cadence: cadence, spoken: true }) })] }))] }))] }));
+    const collapsedContent = !hasSummary && inputSizeText === null && shownTotals === null ? null : ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [hasSummary && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_SEP_CLASS, "aria-hidden": true }), (0, jsx_runtime_1.jsx)("span", { className: summaryClassName(displayRow.state), children: displayRow.errorSummary ?? displayRow.targets.map(({ path, label, from, deleted }, index) => ((0, jsx_runtime_1.jsxs)(react_1.Fragment, { children: [index > 0 && ", ", from !== undefined && from + " → ", linksEnabled && !deleted ? ((0, jsx_runtime_1.jsx)("button", { type: "button", className: file_mutation_styles_1.FILE_LINK_CLASS, value: path, title: path, onClick: onClickFileLink, ...fileMenuProps(path), children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { active: running, children: label }) })) : (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { active: running, children: label })] }, index))) })] })), (inputSizeText !== null || shownTotals !== null) && ((0, jsx_runtime_1.jsxs)("span", { className: file_mutation_styles_1.FILE_SUFFIX_CLASS, children: [inputSizeText !== null && ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { className: file_mutation_styles_1.FILE_STAT_CLASS, active: running, children: inputSizeText })), shownTotals !== null && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { className: file_mutation_styles_1.FILE_STAT_CLASS + " " + file_mutation_styles_1.FILE_ADD_CLASS, active: running, children: (0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: "+" + shownTotals.added, prefix: "+", suffix: "", rolling: true, diffPhase: diffPhase, spoken: true }) }), (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { className: file_mutation_styles_1.FILE_STAT_CLASS + " " + file_mutation_styles_1.FILE_DEL_CLASS, active: running, children: (0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: "-" + shownTotals.removed, prefix: "-", suffix: "", rolling: true, diffPhase: diffPhase, spoken: true }) })] }))] }))] }));
     const expandedContent = open ? ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_BODY_CLASS, children: [hunkList !== null && ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.DiffBlock, { diffs: hunkList, labels: diffLabels, maxLines: CHAT_DIFF_MAX_LINES, className: file_mutation_styles_1.FILE_DIFF_CLASS })), (hunkList === null || displayRow.state === "error") && ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_IO_CLASS, children: [hunkList === null && displayRow.bodyRaw !== null && ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_IO_SECTION_CLASS, children: [(0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_LABEL_CLASS, children: t("row.input") }), (0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_TEXT_CLASS, children: displayRow.bodyRaw })] })), hunkList === null && displayRow.bodyRaw !== null && displayRow.output !== null && ((0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_DIVIDER_CLASS, "aria-hidden": true })), displayRow.output !== null && ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_IO_SECTION_CLASS, children: [(0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_LABEL_CLASS, children: t("row.output") }), (0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_TEXT_CLASS, "data-error": displayRow.state === "error" || undefined, children: displayRow.output })] }))] })), inspect !== undefined && ((0, jsx_runtime_1.jsxs)("button", { type: "button", className: file_mutation_styles_1.FILE_INSPECT_CLASS, onClick: inspect, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconInspectOutlineRegular, {}), t("row.inspect")] }))] })) : undefined;
     return ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_ROW_CLASS, "data-variant": displayRow.variant, "data-tool": toolName, "data-state": displayRow.state, children: [statusText !== null && (0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_HIDDEN_CLASS, children: statusText }), (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.DisclosureRow, { rowClassName: file_mutation_styles_1.FILE_ROW_LINE_CLASS, leadingClassName: file_mutation_styles_1.FILE_LEADING_CLASS, titleClassName: file_mutation_styles_1.FILE_TITLE_CLASS, chevronClassName: file_mutation_styles_1.FILE_CHEVRON_CLASS, icon: FILE_ICON, title: t(displayRow.titleKey), running: running, open: open, expandable: expandable, expandOnRowClick: true, keepContentWhenOpen: true, onToggle: toggle, collapsedContent: collapsedContent, children: expandedContent })] }));
 }
@@ -4116,8 +4114,7 @@ exports.usePacedValue = usePacedValue;
  */
 const react_1 = require("react");
 // 流式期间两拍之间的间隔（毫秒）。
-// 它要盖过快档那一轮的完整周期：新数字落回来 220 ms，低位再按位序晚起手（最多三位 70 ms），
-// 所以取 300 而不是 220，到点换数时上一轮已经走完
+// 文件行数的快档最长 280 ms (220 ms 动画加上最多 60 ms 延迟)
 exports.PACE_STEP_MS = 300;
 function usePacedValue(target, paced) {
     const [shownValue, setShownValue] = (0, react_1.useState)(target);
@@ -4255,6 +4252,9 @@ body {
 /* 行尾那一小截挤在摘要的省略号之外，所以自己带一份同款字级；两个数字之间留一道固定的缝，
    比空格宽，免得 "+12" 和 "-3" 挨成一个数 */
 .${exports.FILE_SUFFIX_CLASS} {
+  /* 小号等宽字与路径的基线补偿由整组承担，避免给每个读数单独加半像素变换 */
+  position: relative;
+  top: 0.5px;
   flex: none;
   display: inline-flex;
   align-items: baseline;
@@ -4267,7 +4267,6 @@ body {
   font-family: var(--ds-font-family-code);
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
-  transform: translateY(0.5px);
 }
 
 /* 行尾那两个数是数字滚动（见 ../reel/digit-reel），字号与槽高都按这一行的口径重写：reel 自带的是
@@ -4275,6 +4274,7 @@ body {
    数字会浮到与旁边那个 3KB 不在一条线上）。选择器比 reel 那一份多两层，所以不靠 ALL_CSS 里的先后取胜 */
 .${exports.FILE_SUFFIX_CLASS} .${exports.FILE_STAT_CLASS} .${reel_styles_1.REEL_TEXT_CLASS} {
   --dsh-chat-ux-reel-cell: calc(24px + var(--dsh-content-font-delta, 0px));
+  --dsh-chat-ux-reel-rise: 4px;
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px);
 }
 

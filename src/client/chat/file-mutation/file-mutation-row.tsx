@@ -132,8 +132,7 @@ export function FileMutationRow(props: FileMutationRowProps): ReactElement {
         if (patch === null) return streamedTotals(block.name, block.args)
         return patch.added || patch.removed ? {added: patch.added, removed: patch.removed} : null
     }, [preparing, live, block, patch, hunkList])
-    // 数字滚动常开，只是流式那两态换一档更短的弹动
-    const cadence = running ? "fast" as const : undefined
+    const diffPhase = running ? "live" : "settled"
     // 三个工具都按节拍换数，宁可读数滞后一拍，也让每一轮动画走完整：逐批跟随会让 220 ms 的动画每 48 ms
     // 被下一批参数打断，读数看着像硬切
     const paced = running && nextTotals !== null
@@ -204,7 +203,7 @@ export function FileMutationRow(props: FileMutationRowProps): ReactElement {
                                     prefix="+"
                                     suffix=""
                                     rolling
-                                    cadence={cadence}
+                                    diffPhase={diffPhase}
                                     spoken
                                 />
                             </TextShimmer>
@@ -214,7 +213,7 @@ export function FileMutationRow(props: FileMutationRowProps): ReactElement {
                                     prefix="-"
                                     suffix=""
                                     rolling
-                                    cadence={cadence}
+                                    diffPhase={diffPhase}
                                     spoken
                                 />
                             </TextShimmer>

@@ -8,8 +8,7 @@
 import {useEffect, useRef, useState} from "react"
 
 // 流式期间两拍之间的间隔（毫秒）。
-// 它要盖过快档那一轮的完整周期：新数字落回来 220 ms，低位再按位序晚起手（最多三位 70 ms），
-// 所以取 300 而不是 220，到点换数时上一轮已经走完
+// 文件行数的快档最长 280 ms (220 ms 动画加上最多 60 ms 延迟)
 export const PACE_STEP_MS = 300
 
 export function usePacedValue<T>(target: T, paced: boolean): T {
