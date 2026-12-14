@@ -18,7 +18,7 @@ export const DEFAULT_CONTEXT_PIE = true;
 // 输入框整块半透明、背后模糊。默认开着，关掉时前端不往 body 上挂属性，那一整张规则表一条都不命中
 export const DEFAULT_COMPOSER_GLASS = true;
 // 文件变更行的 +n -m 在准备态就跟着参数流长出来。默认开着。
-// 它只在直接调用的 write 与 edit 上有意义：run_code 里派发的子调用没有准备态，参数由程序在运行时一次给齐
+// 它只在直接调用的 write、edit 与 apply_patch 上有意义：run_code 里派发的子调用没有准备态，参数由程序在运行时一次给齐
 export const DEFAULT_LIVE_DIFF = true;
 // 主会话和过程组的输出跟随，沿用已有开关
 // 实测一次 run_code 执行里有两回落后到一百四十像素上下，正好把新出现的思考推出视野

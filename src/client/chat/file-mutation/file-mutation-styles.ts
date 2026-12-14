@@ -1,7 +1,7 @@
 /**
  * 文件变更行自己的样式表。
  *
- * 这一行在 tool.call.toolview 的 edit 与 write 座位上遮蔽了内置的文件变更行，所以内置 ToolRow.module.css
+ * 这一行在 tool.call.toolview 上遮蔽了内置的文件变更行，所以内置 ToolRow.module.css
  * 那些规则要在这里重写一份：那套类名带构建期 hash，既拿不到也不能当接口
  *
  * 尺寸与节奏逐条对齐，行高和 leading 由共享的 DisclosureRow 承担，这里只补它没画的那几样
@@ -76,7 +76,7 @@ body {
 }
 
 .${FILE_SUMMARY_CLASS} {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -136,8 +136,9 @@ body {
 
 /* 文件路径：点状下划线说明它可点，收缩到文字宽度，行内剩下的空白仍然属于开合目标 */
 .${FILE_LINK_CLASS} {
-  flex: 0 1 auto;
-  min-width: 0;
+  display: inline-block;
+  vertical-align: bottom;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

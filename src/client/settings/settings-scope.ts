@@ -26,7 +26,7 @@ export const DEFAULT_CONTEXT_PIE = true
 // 关掉时前端不往 body 上挂属性，那一整张规则表一条都不命中
 export const DEFAULT_COMPOSER_GLASS = true
 
-// 只对直接调用的 write 与 edit 有意义：run_code 里派发的子调用没有准备态
+// 只对直接调用的 write、edit 与 apply_patch 有意义：run_code 里派发的子调用没有准备态
 export const DEFAULT_LIVE_DIFF = true
 
 // dsh 自己的跟随在结构时刻会掉队，实测一次 run_code 执行里落后到一百四十像素上下，正好把新出现的行推出视野

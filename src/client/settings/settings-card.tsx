@@ -102,8 +102,7 @@ const ZH_COPY: Copy = {
         + "右下角那枚发送（跑起来时是停止）与左下角那枚加号跟着同一套材质。关掉就回到 dsh 原来的输入框与按钮。",
     liveDiffLabel: "实时改动行数",
     liveDiffHint:
-        "直接调用写入或编辑时，行尾那两个 +n -m 在内容还在流进来时就开始长，不必等整段写完才一起跳出来。"
-        + "数字一变，变了的那一位会像读数那样在原地弹到新值。",
+        "写入、编辑或应用补丁时，行尾的 +n -m 会跟着内容逐步更新。一次修改多个文件时，显示合计行数。",
     sendFlightLabel: "发送气泡形变",
     sendFlightHint:
         "发出之后，一块与输入框同形同色的方块从输入框上沿升起，带在里面的就是刚发的那句话，一边收窄一边折行、"
@@ -160,9 +159,8 @@ const EN_COPY: Copy = {
         + "same material. Turning it off restores dsh's own composer and button.",
     liveDiffLabel: "Live change counts",
     liveDiffHint:
-        "When you write or edit a file directly, the +n -m at the end of the row starts growing while the content "
-        + "is still streaming, instead of appearing only once it finishes. A digit that changes pops to its new value "
-        + "the way the readouts do.",
+        "Show live +n -m counts while writing, editing, or applying a patch. A single patch spanning multiple files "
+        + "shows their combined counts.",
     sendFlightLabel: "Send bubble morph",
     sendFlightHint:
         "Once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed. "

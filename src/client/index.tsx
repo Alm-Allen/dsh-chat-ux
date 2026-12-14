@@ -289,10 +289,7 @@ export function apply(ctx: ClientContext): void {
     // 连起点都不量
     ctx.effect(() => installSendFlight(() => settings.sendFlight), "dsh-chat-ux: send flight")
 
-    // 内置的文件变更行只给根调用画 diff 卡片（diff-card-model 第一行就按 parentCallId 排除），
-    // 所以 run_code 的程序里派发出去的 write 与 edit 拿不到行尾那截 +n -m。这一处用 -1 的遮挡等级
-    // 在 edit 与 write 两个座位上接管那一行：keyed 座位按 priority 升序取最低的那个渲染，内置那两行是默认的 0。
-    // 第二项是准备态那两个数的开关（默认开着）
+    // 文件变更行同时接管直接调用与程序子调用，实时计数开关只控制准备态
     installFileMutationRow(services.slots, () => settings.liveDiff)
 
     // 输入框下方那枚「缓存命中」胶囊也归这一处：dsh 内置的那一枚只到整数，也没有档位色。这里用同一个 id

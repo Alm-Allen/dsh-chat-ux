@@ -292,10 +292,7 @@ function apply(ctx) {
     // 发送气泡的形变：读者按下发送以后，整张输入卡片（连工具栏与草稿）收成落点那条气泡。开关关掉时
     // 连起点都不量
     ctx.effect(() => (0, send_flight_1.installSendFlight)(() => settings.sendFlight), "dsh-chat-ux: send flight");
-    // 内置的文件变更行只给根调用画 diff 卡片（diff-card-model 第一行就按 parentCallId 排除），
-    // 所以 run_code 的程序里派发出去的 write 与 edit 拿不到行尾那截 +n -m。这一处用 -1 的遮挡等级
-    // 在 edit 与 write 两个座位上接管那一行：keyed 座位按 priority 升序取最低的那个渲染，内置那两行是默认的 0。
-    // 第二项是准备态那两个数的开关（默认开着）
+    // 文件变更行同时接管直接调用与程序子调用，实时计数开关只控制准备态
     (0, file_mutation_row_1.installFileMutationRow)(services.slots, () => settings.liveDiff);
     // 输入框下方那枚「缓存命中」胶囊也归这一处：dsh 内置的那一枚只到整数，也没有档位色。这里用同一个 id
     // 与 order、更低的 priority 接管它（内置是默认的 0），换成恒取一位小数、按四档取色的那一枚；
@@ -2000,7 +1997,7 @@ exports.DEFAULT_HIT_REEL = true;
 exports.DEFAULT_CONTEXT_PIE = true;
 // 关掉时前端不往 body 上挂属性，那一整张规则表一条都不命中
 exports.DEFAULT_COMPOSER_GLASS = true;
-// 只对直接调用的 write 与 edit 有意义：run_code 里派发的子调用没有准备态
+// 只对直接调用的 write、edit 与 apply_patch 有意义：run_code 里派发的子调用没有准备态
 exports.DEFAULT_LIVE_DIFF = true;
 // dsh 自己的跟随在结构时刻会掉队，实测一次 run_code 执行里落后到一百四十像素上下，正好把新出现的行推出视野
 exports.DEFAULT_FOLLOW_ON_APPEAR = true;
@@ -3507,16 +3504,12 @@ exports.installFileMutationRow = installFileMutationRow;
 exports.FileMutationRow = FileMutationRow;
 const jsx_runtime_1 = require("react/jsx-runtime");
 /**
- * run_code 内部派发的 write 与 edit 子调用行。
- *
- * 内置的文件变更行只给根调用画 diff 卡片：ui-tool 的 diff-card-model 第一行就按 parentCallId 把子调用
- * 排除掉，行尾那个 +n -m 因此从不出现。这里自己写一份派生，唯一的差别是不排除子调用
- *
- * 遮蔽的是 keyed 座位：同一 priority 上二次注册会抛错，内置那两行是默认的 0，所以这里用 -1
- * 内置 ToolRow 的组件与 CSS Modules 类名都不在冻结的基座模块表里，拿不到，所以这一行照着它的样子重画
+ * write、edit 和 apply_patch 共用一行，准备态跟随参数流，结算后优先展示实际应用的 diff
+ * 内置只给根调用画卡片，这里也处理 run_code 子调用。keyed 座位取最低 priority，内置为 0
  */
 const react_1 = require("react");
 const dsh_client_ui_primitives_1 = require("@deepseek-ai/dsh-client-ui-primitives");
+const patch_preview_1 = require("./patch-preview");
 const digit_reel_1 = require("../reel/digit-reel");
 const paced_value_1 = require("../paced-value");
 const file_mutation_styles_1 = require("./file-mutation-styles");
@@ -3528,67 +3521,114 @@ const KILOBYTE = 1024;
 const FILE_ICON = (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconEditOutlineRegular, { size: 14 });
 // 准备态那两个数开着没有；由 installFileMutationRow 装进来，渲染期现读，卡片上一改下一次渲染就跟着变
 let liveDiffEnabled = () => false;
-// 在 edit 与 write 两个座位上遮蔽内置的文件变更行
+// 接管三种文件变更工具
 function installFileMutationRow(slots, liveDiff) {
     liveDiffEnabled = liveDiff;
     slots.inject("tool.call.toolview", () => {
         const seat = { name: "tool.call.toolview", priority: -1, locale: "conversation" };
-        const disposeEdit = slots.register({ ...seat, key: "edit" }, FileMutationRow);
-        const disposeWrite = slots.register({ ...seat, key: "write" }, FileMutationRow);
+        // 注册后只能看到本插件的条目，提前取原生文件菜单的路径解析器
+        const entries = slots.entriesOfSlot(seat.name);
+        const disposers = ["edit", "write", "apply_patch"].map(key => {
+            const inject = entries.find(entry => entry.options.key === key)?.inject;
+            return slots.register({ ...seat, key, inject }, FileMutationRow);
+        });
         return () => {
-            disposeEdit();
-            disposeWrite();
+            for (const dispose of disposers)
+                dispose();
         };
     });
 }
-// 渲染一次 write 或 edit 调用：折叠态是标题、路径与 +n -m，展开态是 diff 卡片
+// 渲染一次文件变更调用：折叠态是标题、路径与 +n -m，展开态是 diff 卡片
 function FileMutationRow(props) {
     const { t, block, toolName, cwd, home, openFile, inspect, useDisclosure } = props;
     const { expanded, toggle } = useDisclosure();
-    // 每个阶段都带 args 视图，准备态可能还不完整
+    const { sessionId, resolveFilePath, useContextMenu } = props;
+    const menu = useContextMenu?.();
+    // 准备态从 args 视图读取，派发后使用完整参数
     const parsedArgs = (0, react_1.useMemo)(() => {
         const head = callHead(block);
         return head === null ? null : parseArgs(head.argsRaw);
     }, [block]);
-    const displayRow = (0, react_1.useMemo)(() => rowModel(toolName, block, parsedArgs, cwd, home), [parsedArgs, block, cwd, home, toolName]);
-    const hunkList = (0, react_1.useMemo)(() => diffHunks(block, parsedArgs), [parsedArgs, block]);
+    const preparing = !("kind" in block) && block.phase === "preparing";
+    const patchInput = typeof parsedArgs?.input === "string" ? parsedArgs.input : undefined;
+    const patch = (0, react_1.useMemo)(() => {
+        if (toolName !== "apply_patch")
+            return null;
+        if (!preparing)
+            return (0, patch_preview_1.readPatch)(patchInput);
+        return (0, patch_preview_1.readPatch)(block.args?.text("input"), block.args);
+    }, [toolName, preparing, block, patchInput]);
+    const displayRow = (0, react_1.useMemo)(() => rowModel(toolName, block, parsedArgs, cwd, home, patch), [parsedArgs, block, cwd, home, toolName, patch]);
+    const hunkList = (0, react_1.useMemo)(() => {
+        if (!("kind" in block) && block.phase === "preparing")
+            return null;
+        if (displayRow.state === "stopped")
+            return null;
+        if (toolName !== "apply_patch")
+            return diffHunks(block, parsedArgs);
+        if (!("kind" in block))
+            return (0, patch_preview_1.patchHunks)(patchInput, patch, cwd);
+        if (block.isError)
+            return null;
+        const applied = appliedHunks(block.meta);
+        return (0, patch_preview_1.patchHunks)(patchInput, patch, cwd, {
+            applied: applied === "empty" ? [] : applied,
+            stopped: displayRow.state !== "ok",
+            output: displayRow.output,
+        });
+    }, [toolName, block, parsedArgs, patchInput, patch, cwd, displayRow]);
     const diffLabels = (0, react_1.useMemo)(() => diffBlockLabels(t), [t]);
     // 准备态也算在跑，与内置 ToolRow 的判据一致；否则这一段里路径与输入大小都不扫光，而它们旁边就是正在扫光的标题
     const running = displayRow.state === "running" || displayRow.state === "preparing";
-    const nextTotals = (0, react_1.useMemo)(() => rowTotals(block, hunkList), [block, hunkList]);
+    const live = liveDiffEnabled();
+    const nextTotals = (0, react_1.useMemo)(() => {
+        if (!preparing)
+            return hunkList === null ? null : (0, dsh_client_ui_primitives_1.diffTotals)(hunkList);
+        if (!live)
+            return null;
+        if (patch === null)
+            return streamedTotals(block.name, block.args);
+        return patch.added || patch.removed ? { added: patch.added, removed: patch.removed } : null;
+    }, [preparing, live, block, patch, hunkList]);
     // 数字滚动常开，只是流式那两态换一档更短的弹动
     const cadence = running ? "fast" : undefined;
-    // 两个工具都按节拍换数，宁可读数滞后一拍，也让每一轮动画走完整：逐批跟随会让 220 ms 的动画每 48 ms
+    // 三个工具都按节拍换数，宁可读数滞后一拍，也让每一轮动画走完整：逐批跟随会让 220 ms 的动画每 48 ms
     // 被下一批参数打断，读数看着像硬切
-    const shownTotals = (0, paced_value_1.usePacedValue)(nextTotals, running);
+    const paced = running && nextTotals !== null;
+    const pacedTotals = (0, paced_value_1.usePacedValue)(nextTotals, paced);
+    const shownTotals = paced ? pacedTotals ?? nextTotals : nextTotals;
     // 准备态不给展开：那份是半截内容，摊成 diff 会被读成改完了，而且流式的每一批都要重跑一次
     const expandable = displayRow.state !== "preparing"
         && (hunkList !== null || displayRow.output !== null || displayRow.bodyRaw !== null);
     const open = expanded && expandable;
-    const summaryText = displayRow.errorSummary ?? displayRow.summary;
+    const hasSummary = displayRow.errorSummary !== null || displayRow.targets.length > 0;
     // 输入大小只要读得到就显示，不要求路径已经出现：模型给 write 生成的参数是 content 在前、file_path 在最后
     // （2026-10-11 量了 30 次真实 write，file_path 落在整段参数流的 100%），edit 反过来是路径在最前；
     // 照抄内置那条有路径才显示的规则，写入的数字会一直被挡到末尾。它自己拼，不借 dsh 那句 tool.preparing.content
     const inputSizeText = displayRow.kilobytes === null ? null : displayRow.kilobytes + "KB";
     const statusText = stateLabel(displayRow.state, t);
     // 失败与中断的行不给路径链接：那两态下摘要换成的是裁决或失败信息，链接会把它读成一次正常改动
-    const linkAvailable = displayRow.filePath !== undefined && displayRow.state !== "error" && displayRow.state !== "stopped";
+    const linksEnabled = displayRow.state !== "error" && displayRow.state !== "stopped";
     const onClickFileLink = (0, react_1.useCallback)((event) => {
         event.stopPropagation();
-        if (displayRow.filePath === undefined)
-            return;
-        openFile(displayRow.filePath);
-    }, [displayRow.filePath, openFile]);
+        openFile(event.currentTarget.value);
+    }, [openFile]);
     // 路径链接是行内的一颗按钮，而整行也是开合目标：Enter 与空格要落在这颗按钮上，不能冒泡到行的 keydown 里
     const onKeyDownFileLink = (0, react_1.useCallback)((event) => {
         if (event.key === "Enter" || event.key === " ")
             event.stopPropagation();
     }, []);
+    const fileMenuProps = (path) => {
+        const handlers = { onKeyDown: onKeyDownFileLink };
+        if (!menu || !resolveFilePath)
+            return handlers;
+        return menu.getTriggerProps(() => ({ kind: "file", value: { sessionId, path: resolveFilePath(path) } }), handlers);
+    };
     // 折叠态那一截由路径（或摘要）、输入大小、增删两个数拼成；路径缺席时另两块照旧显示，原因见上面输入大小那段
     // 行尾那截数字外仍套着 TextShimmer：运行态整行扫光照旧，而它活动期间会把复合子节点另渲染一棵惰性副本
     // （平台契约里那是给纯展示子节点准备的），两份同帧挂载、值同源，动画因此同步，代价是动画期间叠了一层透明度
-    const collapsedContent = summaryText === "" && inputSizeText === null && shownTotals === null ? null : ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [summaryText !== "" && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_SEP_CLASS, "aria-hidden": true }), linkAvailable ? ((0, jsx_runtime_1.jsx)("button", { type: "button", className: file_mutation_styles_1.FILE_LINK_CLASS, onClick: onClickFileLink, onKeyDown: onKeyDownFileLink, children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { active: running, children: summaryText }) })) : ((0, jsx_runtime_1.jsx)("span", { className: summaryClassName(displayRow.state), children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { active: running, children: summaryText }) }))] })), (inputSizeText !== null || shownTotals !== null) && ((0, jsx_runtime_1.jsxs)("span", { className: file_mutation_styles_1.FILE_SUFFIX_CLASS, children: [inputSizeText !== null && ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { className: file_mutation_styles_1.FILE_STAT_CLASS, active: running, children: inputSizeText })), shownTotals !== null && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { className: file_mutation_styles_1.FILE_STAT_CLASS + " " + file_mutation_styles_1.FILE_ADD_CLASS, active: running, children: (0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: "+" + shownTotals.added, prefix: "+", suffix: "", rolling: true, cadence: cadence, spoken: true }) }), (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { className: file_mutation_styles_1.FILE_STAT_CLASS + " " + file_mutation_styles_1.FILE_DEL_CLASS, active: running, children: (0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: "-" + shownTotals.removed, prefix: "-", suffix: "", rolling: true, cadence: cadence, spoken: true }) })] }))] }))] }));
-    const expandedContent = open ? ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_BODY_CLASS, children: [hunkList !== null ? ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.DiffBlock, { diffs: hunkList, labels: diffLabels, maxLines: CHAT_DIFF_MAX_LINES, className: file_mutation_styles_1.FILE_DIFF_CLASS })) : ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_IO_CLASS, children: [displayRow.bodyRaw !== null && ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_IO_SECTION_CLASS, children: [(0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_LABEL_CLASS, children: t("row.input") }), (0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_TEXT_CLASS, children: displayRow.bodyRaw })] })), displayRow.bodyRaw !== null && displayRow.output !== null && ((0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_DIVIDER_CLASS, "aria-hidden": true })), displayRow.output !== null && ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_IO_SECTION_CLASS, children: [(0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_LABEL_CLASS, children: t("row.output") }), (0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_TEXT_CLASS, "data-error": displayRow.state === "error" || undefined, children: displayRow.output })] }))] })), inspect !== undefined && ((0, jsx_runtime_1.jsxs)("button", { type: "button", className: file_mutation_styles_1.FILE_INSPECT_CLASS, onClick: inspect, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconInspectOutlineRegular, {}), t("row.inspect")] }))] })) : undefined;
+    const collapsedContent = !hasSummary && inputSizeText === null && shownTotals === null ? null : ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [hasSummary && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_SEP_CLASS, "aria-hidden": true }), (0, jsx_runtime_1.jsx)("span", { className: summaryClassName(displayRow.state), children: displayRow.errorSummary ?? displayRow.targets.map(({ path, label, from, deleted }, index) => ((0, jsx_runtime_1.jsxs)(react_1.Fragment, { children: [index > 0 && ", ", from !== undefined && from + " → ", linksEnabled && !deleted ? ((0, jsx_runtime_1.jsx)("button", { type: "button", className: file_mutation_styles_1.FILE_LINK_CLASS, value: path, title: path, onClick: onClickFileLink, ...fileMenuProps(path), children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { active: running, children: label }) })) : (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { active: running, children: label })] }, index))) })] })), (inputSizeText !== null || shownTotals !== null) && ((0, jsx_runtime_1.jsxs)("span", { className: file_mutation_styles_1.FILE_SUFFIX_CLASS, children: [inputSizeText !== null && ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { className: file_mutation_styles_1.FILE_STAT_CLASS, active: running, children: inputSizeText })), shownTotals !== null && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { className: file_mutation_styles_1.FILE_STAT_CLASS + " " + file_mutation_styles_1.FILE_ADD_CLASS, active: running, children: (0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: "+" + shownTotals.added, prefix: "+", suffix: "", rolling: true, cadence: cadence, spoken: true }) }), (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.TextShimmer, { className: file_mutation_styles_1.FILE_STAT_CLASS + " " + file_mutation_styles_1.FILE_DEL_CLASS, active: running, children: (0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: "-" + shownTotals.removed, prefix: "-", suffix: "", rolling: true, cadence: cadence, spoken: true }) })] }))] }))] }));
+    const expandedContent = open ? ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_BODY_CLASS, children: [hunkList !== null && ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.DiffBlock, { diffs: hunkList, labels: diffLabels, maxLines: CHAT_DIFF_MAX_LINES, className: file_mutation_styles_1.FILE_DIFF_CLASS })), (hunkList === null || displayRow.state === "error") && ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_IO_CLASS, children: [hunkList === null && displayRow.bodyRaw !== null && ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_IO_SECTION_CLASS, children: [(0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_LABEL_CLASS, children: t("row.input") }), (0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_TEXT_CLASS, children: displayRow.bodyRaw })] })), hunkList === null && displayRow.bodyRaw !== null && displayRow.output !== null && ((0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_DIVIDER_CLASS, "aria-hidden": true })), displayRow.output !== null && ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_IO_SECTION_CLASS, children: [(0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_LABEL_CLASS, children: t("row.output") }), (0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_IO_TEXT_CLASS, "data-error": displayRow.state === "error" || undefined, children: displayRow.output })] }))] })), inspect !== undefined && ((0, jsx_runtime_1.jsxs)("button", { type: "button", className: file_mutation_styles_1.FILE_INSPECT_CLASS, onClick: inspect, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconInspectOutlineRegular, {}), t("row.inspect")] }))] })) : undefined;
     return ((0, jsx_runtime_1.jsxs)("div", { className: file_mutation_styles_1.FILE_ROW_CLASS, "data-variant": displayRow.variant, "data-tool": toolName, "data-state": displayRow.state, children: [statusText !== null && (0, jsx_runtime_1.jsx)("span", { className: file_mutation_styles_1.FILE_HIDDEN_CLASS, children: statusText }), (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.DisclosureRow, { rowClassName: file_mutation_styles_1.FILE_ROW_LINE_CLASS, leadingClassName: file_mutation_styles_1.FILE_LEADING_CLASS, titleClassName: file_mutation_styles_1.FILE_TITLE_CLASS, chevronClassName: file_mutation_styles_1.FILE_CHEVRON_CLASS, icon: FILE_ICON, title: t(displayRow.titleKey), running: running, open: open, expandable: expandable, expandOnRowClick: true, keepContentWhenOpen: true, onToggle: toggle, collapsedContent: collapsedContent, children: expandedContent })] }));
 }
 /**
@@ -3598,10 +3638,6 @@ function FileMutationRow(props) {
  */
 function diffHunks(block, parsedArgs) {
     if (!("kind" in block)) {
-        // 准备态不产出 hunks：那两个数由 rowTotals 直接读参数视图给出，而这一份半截内容摊成 diff
-        // 只会被读成改完了（准备态本来也不给展开）
-        if (block.phase === "preparing")
-            return null;
         // 开关关掉时这一支与接管之前逐字一样：派发后只看参数 JSON
         if (!liveDiffEnabled())
             return intendedHunks(block.name, parsedArgs);
@@ -3612,7 +3648,7 @@ function diffHunks(block, parsedArgs) {
     const metaHunks = appliedHunks(block.meta);
     if (metaHunks !== null && metaHunks !== "empty")
         return metaHunks;
-    // 子调用不持久化 presentationMeta，结算之后拿不到实际应用了什么，只能拿参数说话：
+    // 子调用缺少 presentationMeta 时，只能根据参数推算：
     // write 的参数就是整份内容，edit 的参数就是那一对替换（replace_all 或写入失败时可能与实际不符）
     if (block.call === null)
         return null;
@@ -3691,31 +3727,43 @@ function appliedHunks(meta) {
     }
     return hunkList;
 }
-function rowModel(toolName, block, parsedArgs, cwd, home) {
+function rowModel(toolName, block, parsedArgs, cwd, home, patch) {
     const settled = "kind" in block;
     const head = callHead(block);
-    let state;
-    if (!settled) {
+    const output = settled ? resultText(block) || null : null;
+    const stoppedPatch = toolName === "apply_patch" && settled && ((typeof block.meta === "object" && block.meta !== null && "stopped" in block.meta && block.meta.stopped === true)
+        || output?.startsWith("Patch stopped after "));
+    let state = "ok";
+    if (!settled)
         state = block.phase === "preparing" ? "preparing" : "running";
-    }
-    else if (block.error?.code === "interrupted") {
+    else if (block.error?.code === "interrupted")
         state = "stopped";
+    else if (block.isError || stoppedPatch)
+        state = "error";
+    const targets = [];
+    if (toolName === "apply_patch") {
+        for (const file of patch?.files ?? []) {
+            const path = file.moveTo ?? file.path;
+            targets.push({
+                path, label: shortenPath(path, cwd, home), deleted: file.kind === "delete",
+                from: file.moveTo === undefined ? undefined : shortenPath(file.path, cwd, home),
+            });
+        }
     }
     else {
-        state = block.isError ? "error" : "ok";
+        const path = argumentPath(block, parsedArgs);
+        if (path !== undefined)
+            targets.push({ path, label: shortenPath(path, cwd, home) });
     }
-    const path = argumentPath(block, parsedArgs);
-    const output = settled ? resultText(block) || null : null;
     return {
-        titleKey: toolName === "write" ? "tool.title.write" : "tool.title.edit",
+        titleKey: toolName === "apply_patch" ? "tool.title.applyPatch" : "tool.title." + toolName,
         variant: toolName === "write" ? "write" : "edit",
-        summary: path === undefined ? "" : shortenPath(path, cwd, home),
-        filePath: path,
+        targets,
         bodyRaw: head === null || head.argsRaw === "" ? null : head.argsRaw,
         output,
         errorSummary: state === "error" && output !== null ? firstLine(output) : null,
         state,
-        kilobytes: contentKilobytes(block.args),
+        kilobytes: patch === null ? contentKilobytes(block.args) : Math.ceil(patch.length / KILOBYTE),
     };
 }
 // 把一次结算结果摊成展示文本：文本块原样，其余块转成 JSON
@@ -3834,15 +3882,6 @@ function streamedLineCount(view, key) {
     memory.set(key, { length: body.length, lines });
     return lines;
 }
-// 行尾那两个数：开关开着时准备态走 streamedTotals 只看参数视图，其余情形与内置同序
-function rowTotals(block, hunkList) {
-    if (!("kind" in block) && block.phase === "preparing" && liveDiffEnabled()) {
-        return streamedTotals(block.name, block.args);
-    }
-    if (hunkList === null)
-        return null;
-    return (0, dsh_client_ui_primitives_1.diffTotals)(hunkList);
-}
 // 准备态那两个数：write 是已收到的内容行数对 0，edit 是已收到的新文本行数对旧文本行数，两段各自数原始行数，
 // 所以都只往上长，结算之后再按真实 diff 修正一次（行级 diff 在部分文本上没有稳定答案，不用它）
 //
@@ -3918,6 +3957,151 @@ function diffBlockLabels(t) {
 }
     };
 
+    __registry["chat/file-mutation/patch-preview.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.readPatch = readPatch;
+exports.patchHunks = patchHunks;
+// 准备态只记录路径和行数。参数视图原地追加，转义未收齐时沿用上一帧
+function readPatch(input, view) {
+    const previous = view === undefined ? undefined : patchStreams.get(view);
+    if (input === undefined)
+        return previous?.preview ?? null;
+    const cursor = previous !== undefined && input.length >= previous.preview.length ? previous : undefined;
+    let lineStart = cursor?.lineStart ?? 0;
+    let scanFrom = cursor?.preview.length ?? 0;
+    let started = cursor?.started ?? false;
+    let end = cursor?.preview.end ?? null;
+    let added = cursor?.added ?? 0;
+    let removed = cursor?.removed ?? 0;
+    const files = cursor?.preview.files.slice() ?? [];
+    while (end === null && lineStart < input.length) {
+        const newline = input.indexOf("\n", scanFrom);
+        if (newline < 0 && view !== undefined)
+            break;
+        const start = lineStart;
+        lineStart = newline < 0 ? input.length : newline + 1;
+        scanFrom = lineStart;
+        const file = files.at(-1);
+        const prefix = input[start];
+        if (started && file !== undefined && file.kind !== "delete") {
+            if (prefix === "+") {
+                added++;
+                continue;
+            }
+            if (prefix === "-" && file.kind === "update") {
+                removed++;
+                continue;
+            }
+            // 更新段前导空格表示上下文，正文可能恰好是一条补丁指令
+            if (file.kind === "update" && prefix !== "*")
+                continue;
+        }
+        const header = input.slice(start, lineStart).trim();
+        if (!started) {
+            started = header === "*** Begin Patch";
+            continue;
+        }
+        if (header === "*** End Patch") {
+            end = start;
+            break;
+        }
+        if (file?.kind === "update" && header.startsWith("*** Move to: ")) {
+            files[files.length - 1] = { ...file, moveTo: header.slice("*** Move to: ".length), bodyStart: lineStart };
+            continue;
+        }
+        const match = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(header);
+        if (!match?.[2])
+            continue;
+        const kind = match[1] === "Add" ? "add" : match[1] === "Update" ? "update" : "delete";
+        files.push({ kind, path: match[2], headerStart: start, bodyStart: lineStart });
+    }
+    const preview = { files, added, removed, length: input.length, end };
+    if (view !== undefined) {
+        patchStreams.set(view, { lineStart, started, added, removed, preview });
+        // 未结束的一行只看首字符，换行到达后才计入游标，避免跨批重复计数
+        const file = files.at(-1);
+        if (end === null && file !== undefined && file.kind !== "delete") {
+            if (input[lineStart] === "+")
+                preview.added++;
+            if (input[lineStart] === "-" && file.kind === "update")
+                preview.removed++;
+        }
+    }
+    return preview;
+}
+// 派发后才拆正文。结算时按补丁的文件顺序摆放真实变更，只给确认完成的新建文件补回缺少的内容
+function patchHunks(input, preview, cwd, result) {
+    if (input === undefined || preview?.end == null)
+        return result?.applied ?? null;
+    const byPath = new Map();
+    for (const hunk of result?.applied ?? []) {
+        const key = pathKey(hunk.path, cwd);
+        const group = byPath.get(key) ?? [];
+        group.push(hunk);
+        byPath.set(key, group);
+    }
+    const completedAdds = new Set();
+    if (result?.stopped) {
+        // 部分执行的结果里，只有 Completed 段的 A 行能证明文件已经新建
+        const completed = result.output?.split(/\r?\nCompleted:\r?\n/)[1];
+        for (const line of completed?.split(/\r?\n/) ?? []) {
+            if (!/^[AMD] /.test(line))
+                break;
+            if (line.startsWith("A "))
+                completedAdds.add(pathKey(line.slice(2), cwd));
+        }
+    }
+    const hunks = [];
+    for (const [index, file] of preview.files.entries()) {
+        const path = file.moveTo ?? file.path;
+        const key = pathKey(path, cwd);
+        const applied = byPath.get(key);
+        if (applied !== undefined) {
+            hunks.push(...applied);
+            byPath.delete(key);
+            continue;
+        }
+        if (file.kind === "delete")
+            continue;
+        if (result?.stopped && (file.kind !== "add" || !completedAdds.has(key)))
+            continue;
+        if (result?.applied != null && file.kind !== "add")
+            continue;
+        const end = preview.files[index + 1]?.headerStart ?? preview.end;
+        const body = input.slice(file.bodyStart, end).replace(/\r?\n$/, "");
+        if (file.kind === "add") {
+            const content = body.split(/\r?\n/).filter(line => line.startsWith("+")).map(line => line.slice(1) + "\n");
+            hunks.push({ path, oldText: null, newText: content.join("") });
+            continue;
+        }
+        // 分开每个 @@，以免相距很远的两段被行级 diff 匹配到一起
+        for (const section of body.split(/^@@(?: .*)?\r?$/m)) {
+            const before = [];
+            const after = [];
+            for (const line of section.split(/\r?\n/)) {
+                if (line.startsWith("-") || line.startsWith(" "))
+                    before.push(line.slice(1) + "\n");
+                if (line.startsWith("+") || line.startsWith(" "))
+                    after.push(line.slice(1) + "\n");
+            }
+            if (before.length || after.length)
+                hunks.push({ path, oldText: before.join(""), newText: after.join("") });
+        }
+    }
+    for (const group of byPath.values())
+        hunks.push(...group);
+    return hunks.length === 0 ? null : hunks;
+}
+const patchStreams = new WeakMap();
+// 参数常用相对路径，执行结果会给绝对路径。只在 Windows 路径上忽略大小写
+function pathKey(path, cwd) {
+    const absolute = cwd && !/^(?:[A-Za-z]:)?[\\/]/.test(path) ? cwd + "/" + path : path;
+    const normalized = absolute.replace(/\\/g, "/").replace(/(^|\/)\.\//g, "$1").replace(/\/{2,}/g, "/");
+    return /^[A-Za-z]:\//.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+    };
+
     __registry["chat/paced-value.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -3987,7 +4171,7 @@ exports.FILE_MUTATION_CSS = exports.FILE_HIDDEN_CLASS = exports.FILE_INSPECT_CLA
 /**
  * 文件变更行自己的样式表。
  *
- * 这一行在 tool.call.toolview 的 edit 与 write 座位上遮蔽了内置的文件变更行，所以内置 ToolRow.module.css
+ * 这一行在 tool.call.toolview 上遮蔽了内置的文件变更行，所以内置 ToolRow.module.css
  * 那些规则要在这里重写一份：那套类名带构建期 hash，既拿不到也不能当接口
  *
  * 尺寸与节奏逐条对齐，行高和 leading 由共享的 DisclosureRow 承担，这里只补它没画的那几样
@@ -4057,7 +4241,7 @@ body {
 }
 
 .${exports.FILE_SUMMARY_CLASS} {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4117,8 +4301,9 @@ body {
 
 /* 文件路径：点状下划线说明它可点，收缩到文字宽度，行内剩下的空白仍然属于开合目标 */
 .${exports.FILE_LINK_CLASS} {
-  flex: 0 1 auto;
-  min-width: 0;
+  display: inline-block;
+  vertical-align: bottom;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -8035,8 +8220,7 @@ const ZH_COPY = {
     glassHint: "输入框那一块带一条蓝调渐变，底微微透出背后的一点色调，玻璃的亮边与内阴影也在这里；"
         + "右下角那枚发送（跑起来时是停止）与左下角那枚加号跟着同一套材质。关掉就回到 dsh 原来的输入框与按钮。",
     liveDiffLabel: "实时改动行数",
-    liveDiffHint: "直接调用写入或编辑时，行尾那两个 +n -m 在内容还在流进来时就开始长，不必等整段写完才一起跳出来。"
-        + "数字一变，变了的那一位会像读数那样在原地弹到新值。",
+    liveDiffHint: "写入、编辑或应用补丁时，行尾的 +n -m 会跟着内容逐步更新。一次修改多个文件时，显示合计行数。",
     sendFlightLabel: "发送气泡形变",
     sendFlightHint: "发出之后，一块与输入框同形同色的方块从输入框上沿升起，带在里面的就是刚发的那句话，一边收窄一边折行、"
         + "换成气泡的颜色，落成落点那条气泡。关掉就回到 dsh 原来的样子。",
@@ -8082,9 +8266,8 @@ const EN_COPY = {
         + "highlight and inner shadow belong to this too, and the send button (stop while it runs) wears the "
         + "same material. Turning it off restores dsh's own composer and button.",
     liveDiffLabel: "Live change counts",
-    liveDiffHint: "When you write or edit a file directly, the +n -m at the end of the row starts growing while the content "
-        + "is still streaming, instead of appearing only once it finishes. A digit that changes pops to its new value "
-        + "the way the readouts do.",
+    liveDiffHint: "Show live +n -m counts while writing, editing, or applying a patch. A single patch spanning multiple files "
+        + "shows their combined counts.",
     sendFlightLabel: "Send bubble morph",
     sendFlightHint: "Once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed. "
         + "It narrows and re-wraps as it goes, then turns into the colour of the bubble it lands on. "

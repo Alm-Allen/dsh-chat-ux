@@ -23,7 +23,7 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 
 ### Other chat features
 
-- **File changes** show diffs for write and edit calls inside `run_code`. For direct calls, the file path, input size and line counts update as arguments arrive.
+- **File changes** show diffs for `write`, `edit`, and `apply_patch`, including calls made inside `run_code`. A multi-file patch lists paths and combined line counts on one row. Click a path to open the file or expand the row to review the changes by file.
 - **Caret motion**: the input caret slides, 80 ms, whether you type, arrow around, or click. It covers the main composer, the answer box of a question card, and the inline editor for queued messages (the one you use for follow-ups to a running subagent).
 - **Send bubble morph** (on by default): once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed, narrowing as it goes and re-wrapping to the shrinking width, then turning into the colour of the bubble it lands on — 350 ms in all. The composer itself stays put the whole time; the slab rises off it rather than the input being wiped and redrawn. A switch on the Plugins page turns it off.
 - **Work details default to Standard**: on the web client, dsh's "Work details" setting is filled in as **Standard** (dsh's own web default is Detailed). Once you pick a mode yourself under Settings → **General**, your choice wins and the plugin leaves it alone.
@@ -82,7 +82,7 @@ Every switch lives on the plugin's own row on the **Plugins** page:
 | Cache-hit reels | on | When off, a changed rate swaps instantly. |
 | Context pie | on | When off, dsh's own ring comes back. |
 | Composer glass | on | When off, the composer, the send button and the add button all go back to dsh's own look, and nothing behind it is blurred. |
-| Live change counts | on | The `+n -m` at the end of a directly-called write / edit row grows while the content streams (each count starts as soon as its own field arrives), and a changed digit pops in place — on a beat while streaming, so each reel turn plays out in full. |
+| Live change counts | on | Show `+n -m` as arguments stream into direct `write`, `edit`, and `apply_patch` calls. Turn this off to hide the live estimates. File paths, input size, and final counts stay visible. |
 | Window notifications | always | Three steps: off / unfocused / always. One control covers both channels — waiting on you, and a turn that just ended (error and interruption included). |
 
 "Work details" is not on the plugin card: it lives in dsh's own Settings → **General**, and the plugin only fills in Standard while you have not chosen a mode yourself.

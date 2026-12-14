@@ -1,19 +1,17 @@
 /**
- * run_code 内部派发的 write 与 edit 子调用行。
- *
- * 内置的文件变更行只给根调用画 diff 卡片：ui-tool 的 diff-card-model 第一行就按 parentCallId 把子调用
- * 排除掉，行尾那个 +n -m 因此从不出现。这里自己写一份派生，唯一的差别是不排除子调用
- *
- * 遮蔽的是 keyed 座位：同一 priority 上二次注册会抛错，内置那两行是默认的 0，所以这里用 -1
- * 内置 ToolRow 的组件与 CSS Modules 类名都不在冻结的基座模块表里，拿不到，所以这一行照着它的样子重画
+ * write、edit 和 apply_patch 共用一行，准备态跟随参数流，结算后优先展示实际应用的 diff
+ * 内置只给根调用画卡片，这里也处理 run_code 子调用。keyed 座位取最低 priority，内置为 0
  */
-import {useCallback, useMemo} from "react"
-import type {KeyboardEvent, MouseEvent, ReactElement} from "react"
+import {Fragment, useCallback, useMemo} from "react"
+import type {HTMLAttributes, KeyboardEvent, MouseEvent, ReactElement} from "react"
 import {
     DiffBlock, DisclosureRow, IconEditOutlineRegular, IconInspectOutlineRegular, TextShimmer, diffTotals,
 } from "@deepseek-ai/dsh-client-ui-primitives"
 import type {DiffBlockLabels, DiffHunk} from "@deepseek-ai/dsh-client-ui-primitives"
+import {patchHunks, readPatch} from "./patch-preview"
+import type {PatchPreview} from "./patch-preview"
 import {DigitReel} from "../reel/digit-reel"
+import type {NativeSlots} from "../native-entry"
 import {usePacedValue} from "../paced-value"
 import {
     FILE_ADD_CLASS, FILE_BODY_CLASS, FILE_CHEVRON_CLASS, FILE_DEL_CLASS, FILE_DIFF_CLASS, FILE_ERROR_CLASS,
@@ -57,90 +55,140 @@ interface ToolCallOwnerProps {
 // 这一行的完整输入
 export interface FileMutationRowProps extends ToolCallOwnerProps {
     t: Translate
+    sessionId: string
+    resolveFilePath?: ((path: string) => string) | undefined
+    useContextMenu?: (() => {
+        getTriggerProps: (
+            target: () => {kind: "file", value: {sessionId: string, path: string}},
+            handlers: HTMLAttributes<HTMLButtonElement>,
+        ) => HTMLAttributes<HTMLButtonElement>
+    }) | undefined
 }
 
-// 座位注册表，收窄到本插件会发出的两次调用
+// 座位注册表
 export interface SlotsService {
     inject(name: string, callback: () => () => void): void
 
     register(options: Record<string, unknown>, component: unknown): () => void
 }
 
-// 在 edit 与 write 两个座位上遮蔽内置的文件变更行
-export function installFileMutationRow(slots: SlotsService, liveDiff: () => boolean): void {
+// 接管三种文件变更工具
+export function installFileMutationRow(slots: NativeSlots, liveDiff: () => boolean): void {
     liveDiffEnabled = liveDiff
     slots.inject("tool.call.toolview", () => {
         const seat = {name: "tool.call.toolview", priority: -1, locale: "conversation"}
-        const disposeEdit = slots.register({...seat, key: "edit"}, FileMutationRow)
-        const disposeWrite = slots.register({...seat, key: "write"}, FileMutationRow)
+        // 注册后只能看到本插件的条目，提前取原生文件菜单的路径解析器
+        const entries = slots.entriesOfSlot(seat.name)
+        const disposers = ["edit", "write", "apply_patch"].map(key => {
+            const inject = entries.find(entry => entry.options.key === key)?.inject
+            return slots.register({...seat, key, inject}, FileMutationRow)
+        })
         return () => {
-            disposeEdit()
-            disposeWrite()
+            for (const dispose of disposers) dispose()
         }
     })
 }
 
-// 渲染一次 write 或 edit 调用：折叠态是标题、路径与 +n -m，展开态是 diff 卡片
+// 渲染一次文件变更调用：折叠态是标题、路径与 +n -m，展开态是 diff 卡片
 export function FileMutationRow(props: FileMutationRowProps): ReactElement {
     const {t, block, toolName, cwd, home, openFile, inspect, useDisclosure} = props
     const {expanded, toggle} = useDisclosure()
-    // 每个阶段都带 args 视图，准备态可能还不完整
+    const {sessionId, resolveFilePath, useContextMenu} = props
+    const menu = useContextMenu?.()
+    // 准备态从 args 视图读取，派发后使用完整参数
     const parsedArgs = useMemo(() => {
         const head = callHead(block)
         return head === null ? null : parseArgs(head.argsRaw)
     }, [block])
-    const displayRow = useMemo(() => rowModel(toolName, block, parsedArgs, cwd, home), [parsedArgs, block, cwd, home, toolName])
-    const hunkList = useMemo(() => diffHunks(block, parsedArgs), [parsedArgs, block])
+    const preparing = !("kind" in block) && block.phase === "preparing"
+    const patchInput = typeof parsedArgs?.input === "string" ? parsedArgs.input : undefined
+    const patch = useMemo(() => {
+        if (toolName !== "apply_patch") return null
+        if (!preparing) return readPatch(patchInput)
+        return readPatch(block.args?.text("input"), block.args)
+    }, [toolName, preparing, block, patchInput])
+    const displayRow = useMemo(() => rowModel(toolName, block, parsedArgs, cwd, home, patch),
+        [parsedArgs, block, cwd, home, toolName, patch])
+    const hunkList = useMemo(() => {
+        if (!("kind" in block) && block.phase === "preparing") return null
+        if (displayRow.state === "stopped") return null
+        if (toolName !== "apply_patch") return diffHunks(block, parsedArgs)
+        if (!("kind" in block)) return patchHunks(patchInput, patch, cwd)
+        if (block.isError) return null
+        const applied = appliedHunks(block.meta)
+        return patchHunks(patchInput, patch, cwd, {
+            applied: applied === "empty" ? [] : applied,
+            stopped: displayRow.state !== "ok",
+            output: displayRow.output,
+        })
+    }, [toolName, block, parsedArgs, patchInput, patch, cwd, displayRow])
     const diffLabels = useMemo(() => diffBlockLabels(t), [t])
     // 准备态也算在跑，与内置 ToolRow 的判据一致；否则这一段里路径与输入大小都不扫光，而它们旁边就是正在扫光的标题
     const running = displayRow.state === "running" || displayRow.state === "preparing"
-    const nextTotals = useMemo(() => rowTotals(block, hunkList), [block, hunkList])
+    const live = liveDiffEnabled()
+    const nextTotals = useMemo(() => {
+        if (!preparing) return hunkList === null ? null : diffTotals(hunkList)
+        if (!live) return null
+        if (patch === null) return streamedTotals(block.name, block.args)
+        return patch.added || patch.removed ? {added: patch.added, removed: patch.removed} : null
+    }, [preparing, live, block, patch, hunkList])
     // 数字滚动常开，只是流式那两态换一档更短的弹动
     const cadence = running ? "fast" as const : undefined
-    // 两个工具都按节拍换数，宁可读数滞后一拍，也让每一轮动画走完整：逐批跟随会让 220 ms 的动画每 48 ms
+    // 三个工具都按节拍换数，宁可读数滞后一拍，也让每一轮动画走完整：逐批跟随会让 220 ms 的动画每 48 ms
     // 被下一批参数打断，读数看着像硬切
-    const shownTotals = usePacedValue(nextTotals, running)
+    const paced = running && nextTotals !== null
+    const pacedTotals = usePacedValue(nextTotals, paced)
+    const shownTotals = paced ? pacedTotals ?? nextTotals : nextTotals
     // 准备态不给展开：那份是半截内容，摊成 diff 会被读成改完了，而且流式的每一批都要重跑一次
     const expandable = displayRow.state !== "preparing"
         && (hunkList !== null || displayRow.output !== null || displayRow.bodyRaw !== null)
     const open = expanded && expandable
-    const summaryText = displayRow.errorSummary ?? displayRow.summary
+    const hasSummary = displayRow.errorSummary !== null || displayRow.targets.length > 0
     // 输入大小只要读得到就显示，不要求路径已经出现：模型给 write 生成的参数是 content 在前、file_path 在最后
     // （2026-10-11 量了 30 次真实 write，file_path 落在整段参数流的 100%），edit 反过来是路径在最前；
     // 照抄内置那条有路径才显示的规则，写入的数字会一直被挡到末尾。它自己拼，不借 dsh 那句 tool.preparing.content
     const inputSizeText = displayRow.kilobytes === null ? null : displayRow.kilobytes + "KB"
     const statusText = stateLabel(displayRow.state, t)
     // 失败与中断的行不给路径链接：那两态下摘要换成的是裁决或失败信息，链接会把它读成一次正常改动
-    const linkAvailable = displayRow.filePath !== undefined && displayRow.state !== "error" && displayRow.state !== "stopped"
-
+    const linksEnabled = displayRow.state !== "error" && displayRow.state !== "stopped"
     const onClickFileLink = useCallback((event: MouseEvent<HTMLButtonElement>) => {
         event.stopPropagation()
-        if (displayRow.filePath === undefined) return
-        openFile(displayRow.filePath)
-    }, [displayRow.filePath, openFile])
+        openFile(event.currentTarget.value)
+    }, [openFile])
     // 路径链接是行内的一颗按钮，而整行也是开合目标：Enter 与空格要落在这颗按钮上，不能冒泡到行的 keydown 里
     const onKeyDownFileLink = useCallback((event: KeyboardEvent<HTMLButtonElement>) => {
         if (event.key === "Enter" || event.key === " ") event.stopPropagation()
     }, [])
 
+    const fileMenuProps = (path: string) => {
+        const handlers = {onKeyDown: onKeyDownFileLink}
+        if (!menu || !resolveFilePath) return handlers
+        return menu.getTriggerProps(() => ({kind: "file", value: {sessionId, path: resolveFilePath(path)}}), handlers)
+    }
+
     // 折叠态那一截由路径（或摘要）、输入大小、增删两个数拼成；路径缺席时另两块照旧显示，原因见上面输入大小那段
     // 行尾那截数字外仍套着 TextShimmer：运行态整行扫光照旧，而它活动期间会把复合子节点另渲染一棵惰性副本
     // （平台契约里那是给纯展示子节点准备的），两份同帧挂载、值同源，动画因此同步，代价是动画期间叠了一层透明度
-    const collapsedContent = summaryText === "" && inputSizeText === null && shownTotals === null ? null : (
+    const collapsedContent = !hasSummary && inputSizeText === null && shownTotals === null ? null : (
         <>
             {/* 分隔点是标题与路径之间的那颗点，没有路径时它不该单独出现 */}
-            {summaryText !== "" && (
+            {hasSummary && (
                 <>
                     <span className={FILE_SEP_CLASS} aria-hidden/>
-                    {linkAvailable ? (
-                        <button type="button" className={FILE_LINK_CLASS} onClick={onClickFileLink} onKeyDown={onKeyDownFileLink}>
-                            <TextShimmer active={running}>{summaryText}</TextShimmer>
-                        </button>
-                    ) : (
-                        <span className={summaryClassName(displayRow.state)}>
-							<TextShimmer active={running}>{summaryText}</TextShimmer>
-						</span>
-                    )}
+                    <span className={summaryClassName(displayRow.state)}>
+                        {displayRow.errorSummary ?? displayRow.targets.map(({path, label, from, deleted}, index) => (
+                            <Fragment key={index}>
+                                {index > 0 && ", "}
+                                {from !== undefined && from + " → "}
+                                {linksEnabled && !deleted ? (
+                                    <button type="button" className={FILE_LINK_CLASS} value={path} title={path}
+                                            onClick={onClickFileLink} {...fileMenuProps(path)}>
+                                        <TextShimmer active={running}>{label}</TextShimmer>
+                                    </button>
+                                ) : <TextShimmer active={running}>{label}</TextShimmer>}
+                            </Fragment>
+                        ))}
+                    </span>
                 </>
             )}
             {(inputSizeText !== null || shownTotals !== null) && (
@@ -179,17 +227,18 @@ export function FileMutationRow(props: FileMutationRowProps): ReactElement {
 
     const expandedContent = open ? (
         <div className={FILE_BODY_CLASS}>
-            {hunkList !== null ? (
+            {hunkList !== null && (
                 <DiffBlock diffs={hunkList} labels={diffLabels} maxLines={CHAT_DIFF_MAX_LINES} className={FILE_DIFF_CLASS}/>
-            ) : (
+            )}
+            {(hunkList === null || displayRow.state === "error") && (
                 <div className={FILE_IO_CLASS}>
-                    {displayRow.bodyRaw !== null && (
+                    {hunkList === null && displayRow.bodyRaw !== null && (
                         <div className={FILE_IO_SECTION_CLASS}>
                             <span className={FILE_IO_LABEL_CLASS}>{t("row.input")}</span>
                             <span className={FILE_IO_TEXT_CLASS}>{displayRow.bodyRaw}</span>
                         </div>
                     )}
-                    {displayRow.bodyRaw !== null && displayRow.output !== null && (
+                    {hunkList === null && displayRow.bodyRaw !== null && displayRow.output !== null && (
                         <span className={FILE_IO_DIVIDER_CLASS} aria-hidden/>
                     )}
                     {displayRow.output !== null && (
@@ -301,7 +350,7 @@ interface ToolResultNode {
     content: readonly ContentBlock[]
     isError: boolean
     error?: ToolCallError | undefined
-    // 结果元数据；PTC 子调用不带它
+    // 结果元数据，部分子调用缺失
     meta?: unknown
 }
 
@@ -315,8 +364,7 @@ type RowState = "preparing" | "running" | "ok" | "error" | "stopped"
 interface RowModel {
     titleKey: string
     variant: "edit" | "write"
-    summary: string
-    filePath: string | undefined
+    targets: {path: string, label: string, from?: string | undefined, deleted?: boolean}[]
     bodyRaw: string | null
     output: string | null
     errorSummary: string | null
@@ -330,11 +378,8 @@ interface RowModel {
  *
  * 与内置 diff-card-model 只有一处不同：不排除子调用（见模块注释）
  */
-function diffHunks(block: ToolCallBlock, parsedArgs: Record<string, unknown> | null): DiffHunk[] | null {
+function diffHunks(block: StartedToolCall | ToolResultNode, parsedArgs: Record<string, unknown> | null): DiffHunk[] | null {
     if (!("kind" in block)) {
-        // 准备态不产出 hunks：那两个数由 rowTotals 直接读参数视图给出，而这一份半截内容摊成 diff
-        // 只会被读成改完了（准备态本来也不给展开）
-        if (block.phase === "preparing") return null
         // 开关关掉时这一支与接管之前逐字一样：派发后只看参数 JSON
         if (!liveDiffEnabled()) return intendedHunks(block.name, parsedArgs)
         return intendedHunks(block.name, parsedArgs) ?? streamedHunks(block.name, block.args)
@@ -342,7 +387,7 @@ function diffHunks(block: ToolCallBlock, parsedArgs: Record<string, unknown> | n
     if (block.isError) return null
     const metaHunks = appliedHunks(block.meta)
     if (metaHunks !== null && metaHunks !== "empty") return metaHunks
-    // 子调用不持久化 presentationMeta，结算之后拿不到实际应用了什么，只能拿参数说话：
+    // 子调用缺少 presentationMeta 时，只能根据参数推算：
     // write 的参数就是整份内容，edit 的参数就是那一对替换（replace_all 或写入失败时可能与实际不符）
     if (block.call === null) return null
     return intendedHunks(block.call.name, parsedArgs)
@@ -412,29 +457,42 @@ function rowModel(
     parsedArgs: Record<string, unknown> | null,
     cwd: string | undefined,
     home: string | undefined,
+    patch: PatchPreview | null,
 ): RowModel {
     const settled = "kind" in block
     const head = callHead(block)
-    let state: RowState
-    if (!settled) {
-        state = block.phase === "preparing" ? "preparing" : "running"
-    } else if (block.error?.code === "interrupted") {
-        state = "stopped"
-    } else {
-        state = block.isError ? "error" : "ok"
-    }
-    const path = argumentPath(block, parsedArgs)
     const output = settled ? resultText(block) || null : null
+    const stoppedPatch = toolName === "apply_patch" && settled && (
+        (typeof block.meta === "object" && block.meta !== null && "stopped" in block.meta && block.meta.stopped === true)
+        || output?.startsWith("Patch stopped after ")
+    )
+    let state: RowState = "ok"
+    if (!settled) state = block.phase === "preparing" ? "preparing" : "running"
+    else if (block.error?.code === "interrupted") state = "stopped"
+    else if (block.isError || stoppedPatch) state = "error"
+
+    const targets: RowModel["targets"] = []
+    if (toolName === "apply_patch") {
+        for (const file of patch?.files ?? []) {
+            const path = file.moveTo ?? file.path
+            targets.push({
+                path, label: shortenPath(path, cwd, home), deleted: file.kind === "delete",
+                from: file.moveTo === undefined ? undefined : shortenPath(file.path, cwd, home),
+            })
+        }
+    } else {
+        const path = argumentPath(block, parsedArgs)
+        if (path !== undefined) targets.push({path, label: shortenPath(path, cwd, home)})
+    }
     return {
-        titleKey: toolName === "write" ? "tool.title.write" : "tool.title.edit",
+        titleKey: toolName === "apply_patch" ? "tool.title.applyPatch" : "tool.title." + toolName,
         variant: toolName === "write" ? "write" : "edit",
-        summary: path === undefined ? "" : shortenPath(path, cwd, home),
-        filePath: path,
+        targets,
         bodyRaw: head === null || head.argsRaw === "" ? null : head.argsRaw,
         output,
         errorSummary: state === "error" && output !== null ? firstLine(output) : null,
         state,
-        kilobytes: contentKilobytes(block.args),
+        kilobytes: patch === null ? contentKilobytes(block.args) : Math.ceil(patch.length / KILOBYTE),
     }
 }
 
@@ -546,15 +604,6 @@ function streamedLineCount(view: ToolArgs | undefined, key: string): number {
     for (let at = remembered?.length ?? 0; at < body.length; at++) if (body[at] === "\n") lines++
     memory.set(key, {length: body.length, lines})
     return lines
-}
-
-// 行尾那两个数：开关开着时准备态走 streamedTotals 只看参数视图，其余情形与内置同序
-function rowTotals(block: ToolCallBlock, hunkList: DiffHunk[] | null): { added: number, removed: number } | null {
-    if (!("kind" in block) && block.phase === "preparing" && liveDiffEnabled()) {
-        return streamedTotals(block.name, block.args)
-    }
-    if (hunkList === null) return null
-    return diffTotals(hunkList)
 }
 
 // 准备态那两个数：write 是已收到的内容行数对 0，edit 是已收到的新文本行数对旧文本行数，两段各自数原始行数，
