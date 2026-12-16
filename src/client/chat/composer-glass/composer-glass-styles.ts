@@ -62,27 +62,6 @@ body[${GLASS_ATTRIBUTE}][data-ds-dark-theme] {
 	  linear-gradient(var(--dsw-alias-bg-base), var(--dsw-alias-bg-base)) 0 var(--dsh-chat-ux-glass-bottom, 100%) / 100% calc(100% - var(--dsh-chat-ux-glass-bottom, 100%)) no-repeat !important;
   }
 
-  /* 座位上方那条淡出带在座位之外，因此不被模糊。颜色刻意跟着画布走、不跟玻璃：跟玻璃的深蓝走会在
-     消息区底边压出一条看得见的横带，读者报过一次「一层光晕」 */
-  body[${GLASS_ATTRIBUTE}] [data-phase='active'] [data-composer-seat]::before,
-  body[${GLASS_ATTRIBUTE}] [data-content-phase='active'] [data-composer-seat]::before {
-	content: '' !important;
-	position: absolute !important;
-	top: auto !important;
-	bottom: 100% !important;
-	left: 0 !important;
-	right: 0 !important;
-	height: var(--dsh-composer-fade-h, 36px) !important;
-	background: linear-gradient(
-	  to top,
-	  var(--dsw-alias-bg-base) 0%,
-	  color-mix(in srgb, var(--dsw-alias-bg-base) 72%, transparent) 32%,
-	  color-mix(in srgb, var(--dsw-alias-bg-base) 35%, transparent) 68%,
-	  transparent 100%
-	) !important;
-	pointer-events: none !important;
-  }
-
   /* 卡片自己：交出底色，只留那三笔质感（底与模糊都在下面那个 ::before 上） */
   /* 底色留在卡片自己身上的话，伪元素那层模糊就得先糊过它自己，等于没糊 */
   body[${GLASS_ATTRIBUTE}] [data-phase='active'] [data-composer-card],
