@@ -93,7 +93,7 @@ dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#<commit-sha>
 
 ## 关于本仓库
 
-这里是插件的源码与发行说明，仓库带已提交的 `dist/`。本地构建所需的 `scripts/`、依赖锁文件与内部设计文档不在公开仓库里，因此全新 clone 不能直接 `npm run build`；需要使用插件时请从插件页或 npm / GitHub 仓库安装。
+这里是插件的源码、业务与开发文档、发行说明，并带已提交的 `dist/`。本地构建所需的 `scripts/` 与依赖锁文件不在公开仓库里，因此全新 clone 不能直接 `npm run build`；需要使用插件时请从插件页或 npm / GitHub 仓库安装。
 
 版本变化见 [更新记录](./CHANGELOG.md)。
 

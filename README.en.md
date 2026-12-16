@@ -93,7 +93,7 @@ Every switch lives on the plugin's own row on the **Plugins** page:
 
 ## About this repository
 
-This repository carries the plugin's source and release notes, with a committed `dist/`. The `scripts/`, dependency lock file and internal design docs needed for a local build are not part of the public repository, so a fresh clone cannot run `npm run build`; install the plugin from the Plugins page, npm, or the GitHub repository.
+This repository carries the plugin's source, product and development docs, and release notes, with a committed `dist/`. The `scripts/` and dependency lock file needed for a local build are not part of the public repository, so a fresh clone cannot run `npm run build`; install the plugin from the Plugins page, npm, or the GitHub repository.
 
 Every release is recorded in [CHANGELOG.md](./CHANGELOG.md) — the tag-triggered workflow takes the release notes out of it.
 
