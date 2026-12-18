@@ -9,7 +9,7 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 ## What it does
 
 - **Task progress in the session panel.** Click the tree title to open the active plan. See weighted progress, blockers and the latest update. Running tasks use the sidebar spinner and completed tasks get a circled check. Expand finished items once the plan is complete or more than three top-level tasks are done. You can also remove an imported draft here. When there is no active tree, the panel shows regular todos.
-- **Progress reports.** Scroll through saved reports for this session, newest first. Hover over a summary to read progress, open questions and suggested actions in a scrollable preview. Click it to open that report in Timeline. The section stays hidden until a report exists.
+- **Progress reports.** The session panel lists saved reports newest first and hides the section when there are none. With the pointer over a summary, the wheel scrolls the panel. A long list scrolls first, then the panel takes over at either end. Hover to read progress, open questions and suggested actions in a separately scrollable preview. Click a summary to open that report in Timeline.
 - **Agent Teams.** Toggle collaboration directly in the model menu. Hover over the info icon for details. Once a model has been used in the session, dsh still asks before turning collaboration off.
 
 **Task progress and todos stay in the session panel.** Closing the panel, collapsing a section or switching to a narrow window keeps the composer clear. The same applies if the panel is unavailable. Queued messages, approvals and progress cards in chat keep their usual positions.
@@ -35,36 +35,24 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 
 ## Install
 
-In the dsh web GUI, open **Plugins** → **Add plugin** and enter the package name:
+To install this release from GitHub, open **Plugins** → **Add plugin** in dsh and enter:
 
 ```
-@alm-allen/dsh-chat-ux
+github:Alm-Allen/dsh-chat-ux#v0.4.7
 ```
 
-Or from the command line (this forwards to pnpm inside the profile directory):
+Or install it in the `web` profile from the command line:
 
 ```sh
-dsh plugin --profile web add @alm-allen/dsh-chat-ux
+dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.4.7
 ```
 
-Restart dsh and reload the page. To remove it, use the plugin page or:
+The repository includes the build output. Omitting `#v0.4.7` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version, which may be older because the GitHub release workflow does not publish to npm.
+
+If the change does not appear, restart dsh and reload the page. The switch on the Plugins page disables the plugin. To uninstall it from the `web` profile, run:
 
 ```sh
 dsh plugin --profile web remove @alm-allen/dsh-chat-ux
-```
-
-### Install from the GitHub repository
-
-You can also install straight from the repository — the build output is committed, so no build approval is required:
-
-```sh
-dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux
-```
-
-Pin it to a commit so later pushes cannot change what you installed:
-
-```sh
-dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#<commit-sha>
 ```
 
 ## Configuration
@@ -87,6 +75,7 @@ Every switch lives on the plugin's own row on the **Plugins** page:
 
 ## Compatibility
 
+- With plugin `0.4.7` on dsh Desktop `0.3.0-rc.4`, a user confirmed that the panel scrolls with the pointer over a report summary. This was not a full compatibility check.
 - The latest item-by-item check was against dsh `0.3.0-rc.2` (0.4.2): the host attributes, tokens, seats, platform-module exports and client-loading contracts the plugin relies on were unchanged. The session panel and team toggle were introduced on dsh `0.3.0-rc.1`; task trees and reports use the experimental Timeline plugin. Reports cover the whole session and remain available across tree changes. Chat UX reads saved reports without enabling timed reports or making extra model calls. The toggle appears only in eligible root sessions.
 - `package.json` declares no `engines.dsh`; its client platform is `web`. Treat the check result for the corresponding dsh version as the compatibility statement.
 - Node `^24.22.3 || >=26.13.1`.

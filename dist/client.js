@@ -9044,7 +9044,6 @@ exports.TIMELINE_CSS = `
 [data-ux-reports], [data-ux-report-preview] {
   max-height: min(250px, 34vh);
   overflow-y: auto;
-  overscroll-behavior: contain;
   scrollbar-width: thin;
   font-size: 13px;
   line-height: 20px;
@@ -9082,7 +9081,7 @@ exports.TIMELINE_CSS = `
 [data-ux-counts] { flex-wrap: wrap; }
 [data-ux-counts] b { font-weight: 500; color: var(--dsw-alias-state-warn-primary, #db8723); }
 div:has(> [data-ux-report-preview]) { width: min(400px, 100vw - 24px); }
-[data-ux-report-preview] { max-height: min(460px, 65vh); padding-inline-end: 5px; }
+[data-ux-report-preview] { max-height: min(460px, 65vh); overscroll-behavior: contain; padding-inline-end: 5px; }
 [data-ux-report-preview] strong { display: block; margin-top: 10px; }
 [data-ux-report-preview] ul { padding-inline-start: 18px; margin: 4px 0; list-style: disc; }
 [data-ux-report-preview] li { white-space: pre-wrap; margin-block: 4px; }
