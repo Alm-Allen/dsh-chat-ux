@@ -7,7 +7,7 @@
  * 主题把 corner-shape 全局设成 superellipse(1.5)（连 :before/:after 一起），border-radius: 50% 画出来
  * 是圆角方块，而伪元素又只能从自定义属性里取值
  *
- * 色阶与命中率同一套机制（见 ../ramp）：20% 之前一律绿、40% 起一律红。色只写在这份样式表里读数那一截的
+ * 色阶与命中率同一套机制（见 ../ramp）：通用模型 200K 之前一律绿、400K 起一律红。色只写在这份样式表里读数那一截的
  * color 上，浏览器半区读出来涂进 SVG，所以色值不能写成 var() 串
  */
 import {RAMP_POSITION_VAR, RAMP_SPAN_ATTRIBUTE, RAMP_SPAN_HIGH, RAMP_SPAN_LOW} from "../ramp"
@@ -68,8 +68,8 @@ body[data-ds-dark-theme] {
   clip-path: inset(50%);
 }
 
-/* 六个色标：20 绿、24 浅绿、28 黄、32 橙黄、36 橙红、40 红。低于 20 一律绿，40 及以后一律红，读者不必
-   等到 50 才看见红。段规则只把这一段的两个端点挂上去（端点只是引用那组共用的色调，主题不同解析出来的
+/* 通用六个色标：200K 绿、240K 浅绿、280K 黄、320K 橙黄、360K 橙红、400K 红。低于 200K 一律绿，400K 及以后一律红，
+   读者不必等到 500K 才看见红。段规则只把这一段的两个端点挂上去（端点只是引用那组共用的色调，主题不同解析出来的
    就不同），插值交给浏览器的 color-mix；两条饱和段只有一个端点，所以恒色 */
 [${RAMP_SPAN_ATTRIBUTE}='${RAMP_SPAN_LOW}'] {
   --dsh-chat-ux-context-from: var(--dsh-chat-ux-tone-green);
@@ -100,7 +100,7 @@ body[data-ds-dark-theme] {
   --dsh-chat-ux-context-to: var(--dsh-chat-ux-tone-red);
 }
 
-/* 40 及以后：不必等到 50，两端都是红 */
+/* 400K 及以后：两端都是红 */
 [${RAMP_SPAN_ATTRIBUTE}='${RAMP_SPAN_HIGH}'] {
   --dsh-chat-ux-context-from: var(--dsh-chat-ux-tone-red);
 }

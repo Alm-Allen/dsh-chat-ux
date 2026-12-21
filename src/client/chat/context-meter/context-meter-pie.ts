@@ -12,6 +12,8 @@ import {COMPOSER_DOCK_SELECTOR} from "../../dom-contract"
 import {rampPosition, RAMP_POSITION_VAR, RAMP_SPAN_ATTRIBUTE} from "../ramp"
 import {paintReel, releaseReel} from "../reel/reel-host"
 import {REEL_TAKEOVER_ATTRIBUTE} from "../reel/reel-styles"
+import {contextStopsForModel} from "./context-meter-tone"
+import {CONTEXT_MODEL_ATTRIBUTE, CONTEXT_TOKENS_ATTRIBUTE} from "./context-pressure-probe"
 import {CONTEXT_PIE_ATTRIBUTE, CONTEXT_REST_VAR} from "./context-meter-styles"
 
 // 统计胶囊才带的座位 id 属性；带着它的子元素不归这一处管
@@ -22,10 +24,6 @@ const TRIGGER_SELECTOR = `button[aria-haspopup="dialog"]`
 
 // 读数文本的形状；dsh 写的就是「26%」
 const READING_PATTERN = /^(\d{1,3})%$/
-
-// 六个色标在占用上的位置：20 绿、24 浅绿、28 黄、32 橙黄、36 橙红、40 红
-// 低于 20 一律绿、40 及以后一律红，与样式表里那几段一一对应
-const CONTEXT_STOPS = [20, 24, 28, 32, 36, 40]
 
 /**
  * 饼的边长：16px
@@ -130,14 +128,25 @@ export function installContextMeterPie(): () => void {
         if (candidates.length !== 1) return
         const only = candidates[0]
         if (only === undefined) return
-        paintContextMeter(only, motionScope)
+        // 同 dock 的隐藏会话座位从 useProjection 读 contextPressure，把 usedTokens 写在这个属性上
+        const tokenProbe = only.parentElement?.querySelector("[" + CONTEXT_TOKENS_ATTRIBUTE + "]")
+        const rawTokens = tokenProbe?.getAttribute(CONTEXT_TOKENS_ATTRIBUTE) ?? null
+        if (rawTokens === null) return
+        const usedTokens = Number(rawTokens)
+        if (!Number.isFinite(usedTokens)) return
+        const modelName = tokenProbe?.getAttribute(CONTEXT_MODEL_ATTRIBUTE) ?? null
+        paintContextMeter(only, motionScope, usedTokens, modelName)
     }
 
     paintDockChildren()
     const observer = new MutationObserver(() => motionScope.schedule(paintDockChildren))
     // 不盯 characterData：流式输出每一批都会往思考行里加字，那是这条链路里最密的一路，而读数只在
-    // 百分比真的翻一格时才变，那时 dsh 会重设读数那一截的 textContent，也就是一次 childList
-    observer.observe(document.body, {subtree: true, childList: true})
+    // 百分比真的翻一格时才变，那时 dsh 会重设读数那一截的 textContent，也就是一次 childList；
+    // 属性只看 token 探针的用量与模型 id 这两条，任意一条变了就重新着色
+    observer.observe(document.body, {
+        subtree: true, childList: true, attributes: true,
+        attributeFilter: [CONTEXT_TOKENS_ATTRIBUTE, CONTEXT_MODEL_ATTRIBUTE],
+    })
 
     return () => {
         observer.disconnect()
@@ -242,10 +251,11 @@ function round2(value: number): number {
 }
 
 /**
- * 认一枚比例圆：读它的百分比，把色阶的段与位置写到按钮上，再给读数挂上数字滚动、把饼画成按钮的背景图
+ * 认一枚比例圆：读它的百分比作几何，按 token 占用量和模型选色阶，再把色阶段与位置写到按钮上，
+ * 给读数挂上数字滚动、把饼画成按钮的背景图
  * 认不出来的候选什么都不做
  */
-function paintContextMeter(root: HTMLSpanElement, motionScope: MotionScope): void {
+function paintContextMeter(root: HTMLSpanElement, motionScope: MotionScope, usedTokens: number, modelName: string | null): void {
     const trigger = root.querySelector(TRIGGER_SELECTOR)
     if (!(trigger instanceof HTMLElement) || trigger.querySelector("svg") === null) return
     const reading = trigger.querySelector("span")
@@ -257,9 +267,9 @@ function paintContextMeter(root: HTMLSpanElement, motionScope: MotionScope): voi
     if (captured === undefined) return
 
     const percent = Number(captured)
-    const toneRamp = rampPosition(percent, CONTEXT_STOPS)
-    // 值没变就不写：属性与内联样式喂不到观察者（那只盯 childList 与 characterData），但每次同步都重写一遍
-    // 会让样式失效白白重算
+    const toneRamp = rampPosition(usedTokens, contextStopsForModel(modelName))
+    // 值没变就不写：属性与内联样式喂不到观察者（那只盯 childList 与 token 探针的属性），但每次同步都重写
+    // 一遍会让样式失效白白重算
     if (trigger.getAttribute(RAMP_SPAN_ATTRIBUTE) !== toneRamp.span) trigger.setAttribute(RAMP_SPAN_ATTRIBUTE, toneRamp.span)
     if (trigger.style.getPropertyValue(RAMP_POSITION_VAR) !== toneRamp.mix) trigger.style.setProperty(RAMP_POSITION_VAR, toneRamp.mix)
     // 数字滚动挂在那串读数的旁边（按钮上），不是它里面：那一截归 dsh 的 React 管，读数一变它会重设

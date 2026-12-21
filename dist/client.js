@@ -52,6 +52,7 @@ const cache_hit_pill_1 = require("./chat/cache-hit/cache-hit-pill");
 const composer_glass_1 = require("./chat/composer-glass/composer-glass");
 const composer_glass_styles_1 = require("./chat/composer-glass/composer-glass-styles");
 const context_meter_pie_1 = require("./chat/context-meter/context-meter-pie");
+const context_pressure_probe_1 = require("./chat/context-meter/context-pressure-probe");
 const file_mutation_row_1 = require("./chat/file-mutation/file-mutation-row");
 const program_count_reel_1 = require("./chat/program-count/program-count-reel");
 const team_toggle_1 = require("./chat/team-toggle");
@@ -298,6 +299,8 @@ function apply(ctx) {
     // 与 order、更低的 priority 接管它（内置是默认的 0），换成恒取一位小数、按四档取色的那一枚；
     // 档位读的是 dsh 自己那份 ui-chat 表单，读者的「简洁」与「详细」照旧生效
     (0, cache_hit_pill_1.installCacheHitPill)(services.slots, services.configForms);
+    // 上下文占用饼按 token 绝对量着色，但 dsh 只把百分比放在 DOM 里；补一个不显示的会话座位读 contextPressure
+    (0, context_pressure_probe_1.installContextPressureProbe)(services.slots);
     (0, timeline_section_1.installTimelineSection)(services.slots, services.configForms, () => services.reflect.get("locale"));
     (0, report_section_1.installReportSection)(services.slots, () => services.reflect.get("sidebarRight"), () => services.reflect.get("locale")?.getSnapshot().active ?? navigator.language);
     (0, team_toggle_1.installTeamToggle)(services.slots);
@@ -2324,7 +2327,8 @@ button.${exports.CACHE_HIT_PILL_CLASS}[aria-expanded='true'] {
  *
  * 色值不在这里，留在各自的样式表里（命中率那六个色标、上下文占用那六个色标），这一侧只算落在哪一段、
  * 段内位置多少，锚点之间的插值交给 CSS 的 color-mix(in oklch, …)。
- * 两处共用它，是因为要的是同一件事：在一个区间里连续取色，两头各自恒定，命中率到 99.0 就绿、占用到 40 就红
+ * 两处共用它，是因为要的是同一件事：在一个区间里连续取色，两头各自恒定；命中率到 99.0 就绿，
+ * 上下文占用按 token 绝对量到 400K 就红
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RAMP_TONE_CSS = exports.RAMP_SPAN_HIGH = exports.RAMP_SPAN_LOW = exports.RAMP_POSITION_VAR = exports.RAMP_SPAN_ATTRIBUTE = void 0;
@@ -2973,6 +2977,8 @@ const dom_contract_1 = require("../../dom-contract");
 const ramp_1 = require("../ramp");
 const reel_host_1 = require("../reel/reel-host");
 const reel_styles_1 = require("../reel/reel-styles");
+const context_meter_tone_1 = require("./context-meter-tone");
+const context_pressure_probe_1 = require("./context-pressure-probe");
 const context_meter_styles_1 = require("./context-meter-styles");
 // 统计胶囊才带的座位 id 属性；带着它的子元素不归这一处管
 const STAT_ATTRIBUTE = "data-composer-stat";
@@ -2980,9 +2986,6 @@ const STAT_ATTRIBUTE = "data-composer-stat";
 const TRIGGER_SELECTOR = `button[aria-haspopup="dialog"]`;
 // 读数文本的形状；dsh 写的就是「26%」
 const READING_PATTERN = /^(\d{1,3})%$/;
-// 六个色标在占用上的位置：20 绿、24 浅绿、28 黄、32 橙黄、36 橙红、40 红
-// 低于 20 一律绿、40 及以后一律红，与样式表里那几段一一对应
-const CONTEXT_STOPS = [20, 24, 28, 32, 36, 40];
 /**
  * 饼的边长：16px
  *
@@ -3054,13 +3057,26 @@ function installContextMeterPie() {
         const only = candidates[0];
         if (only === undefined)
             return;
-        paintContextMeter(only, motionScope);
+        // 同 dock 的隐藏会话座位从 useProjection 读 contextPressure，把 usedTokens 写在这个属性上
+        const tokenProbe = only.parentElement?.querySelector("[" + context_pressure_probe_1.CONTEXT_TOKENS_ATTRIBUTE + "]");
+        const rawTokens = tokenProbe?.getAttribute(context_pressure_probe_1.CONTEXT_TOKENS_ATTRIBUTE) ?? null;
+        if (rawTokens === null)
+            return;
+        const usedTokens = Number(rawTokens);
+        if (!Number.isFinite(usedTokens))
+            return;
+        const modelName = tokenProbe?.getAttribute(context_pressure_probe_1.CONTEXT_MODEL_ATTRIBUTE) ?? null;
+        paintContextMeter(only, motionScope, usedTokens, modelName);
     };
     paintDockChildren();
     const observer = new MutationObserver(() => motionScope.schedule(paintDockChildren));
     // 不盯 characterData：流式输出每一批都会往思考行里加字，那是这条链路里最密的一路，而读数只在
-    // 百分比真的翻一格时才变，那时 dsh 会重设读数那一截的 textContent，也就是一次 childList
-    observer.observe(document.body, { subtree: true, childList: true });
+    // 百分比真的翻一格时才变，那时 dsh 会重设读数那一截的 textContent，也就是一次 childList；
+    // 属性只看 token 探针的用量与模型 id 这两条，任意一条变了就重新着色
+    observer.observe(document.body, {
+        subtree: true, childList: true, attributes: true,
+        attributeFilter: [context_pressure_probe_1.CONTEXT_TOKENS_ATTRIBUTE, context_pressure_probe_1.CONTEXT_MODEL_ATTRIBUTE],
+    });
     return () => {
         observer.disconnect();
         motionScope.dispose();
@@ -3156,10 +3172,11 @@ function round2(value) {
     return Math.round(value * PATH_PRECISION) / PATH_PRECISION;
 }
 /**
- * 认一枚比例圆：读它的百分比，把色阶的段与位置写到按钮上，再给读数挂上数字滚动、把饼画成按钮的背景图
+ * 认一枚比例圆：读它的百分比作几何，按 token 占用量和模型选色阶，再把色阶段与位置写到按钮上，
+ * 给读数挂上数字滚动、把饼画成按钮的背景图
  * 认不出来的候选什么都不做
  */
-function paintContextMeter(root, motionScope) {
+function paintContextMeter(root, motionScope, usedTokens, modelName) {
     const trigger = root.querySelector(TRIGGER_SELECTOR);
     if (!(trigger instanceof HTMLElement) || trigger.querySelector("svg") === null)
         return;
@@ -3174,9 +3191,9 @@ function paintContextMeter(root, motionScope) {
     if (captured === undefined)
         return;
     const percent = Number(captured);
-    const toneRamp = (0, ramp_1.rampPosition)(percent, CONTEXT_STOPS);
-    // 值没变就不写：属性与内联样式喂不到观察者（那只盯 childList 与 characterData），但每次同步都重写一遍
-    // 会让样式失效白白重算
+    const toneRamp = (0, ramp_1.rampPosition)(usedTokens, (0, context_meter_tone_1.contextStopsForModel)(modelName));
+    // 值没变就不写：属性与内联样式喂不到观察者（那只盯 childList 与 token 探针的属性），但每次同步都重写
+    // 一遍会让样式失效白白重算
     if (trigger.getAttribute(ramp_1.RAMP_SPAN_ATTRIBUTE) !== toneRamp.span)
         trigger.setAttribute(ramp_1.RAMP_SPAN_ATTRIBUTE, toneRamp.span);
     if (trigger.style.getPropertyValue(ramp_1.RAMP_POSITION_VAR) !== toneRamp.mix)
@@ -3349,6 +3366,60 @@ function releaseReel(reading, host = reading.parentElement) {
 }
     };
 
+    __registry["chat/context-meter/context-meter-tone.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.GPT_ASTRA_CONTEXT_STOPS = exports.CONTEXT_STOPS = void 0;
+exports.contextStopsForModel = contextStopsForModel;
+/**
+ * 上下文占用的两套六档色标，按上下文占用量（token）取色
+ *
+ * 200K 绿、240K 浅绿、280K 黄、320K 橙黄、360K 橙红、400K 红；低于 200K 一律绿，400K 及以后一律红。
+ * 与 context-meter-styles.ts 的六段一一对应，不受模型上下文窗口大小影响。
+ */
+exports.CONTEXT_STOPS = [200_000, 240_000, 280_000, 320_000, 360_000, 400_000];
+/**
+ * GPT Astra 系列的专属色标：150K 绿、162.5K 浅绿、175K 黄、187.5K 橙黄、200K 橙红、272K 红
+ *
+ * 150K 到 200K 把整套绿到橙红的过渡铺开，200K 到 272K 从橙红收束到红；低于 150K 一律绿。
+ */
+exports.GPT_ASTRA_CONTEXT_STOPS = [150_000, 162_500, 175_000, 187_500, 200_000, 272_000];
+function contextStopsForModel(modelName) {
+    if (modelName != null && /gpt.*?astra/i.test(modelName))
+        return exports.GPT_ASTRA_CONTEXT_STOPS;
+    return exports.CONTEXT_STOPS;
+}
+    };
+
+    __registry["chat/context-meter/context-pressure-probe.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.CONTEXT_MODEL_ATTRIBUTE = exports.CONTEXT_TOKENS_ATTRIBUTE = exports.CONTEXT_PRESSURE_STAT_ID = void 0;
+exports.ContextPressureProbe = ContextPressureProbe;
+exports.installContextPressureProbe = installContextPressureProbe;
+const jsx_runtime_1 = require("react/jsx-runtime");
+exports.CONTEXT_PRESSURE_STAT_ID = "dsh-chat-ux-context-pressure";
+exports.CONTEXT_TOKENS_ATTRIBUTE = "data-dsh-chat-ux-context-tokens";
+exports.CONTEXT_MODEL_ATTRIBUTE = "data-dsh-chat-ux-context-model";
+function ContextPressureProbe({ useProjection }) {
+    const pressure = useProjection("contextPressure");
+    const selection = useProjection("modelSelection");
+    // 与 dsh 的 contextOccupancy 同口径：投影后的下一请求量优先，没有时用最近一次提供方读数
+    const usedTokens = pressure?.projectedTokens ?? pressure?.pressureTokens;
+    if (usedTokens === undefined || pressure?.contextWindow === undefined)
+        return null;
+    const modelName = selection?.next?.model ?? selection?.lastUsed?.model ?? "";
+    return ((0, jsx_runtime_1.jsx)("span", { hidden: true, "data-composer-stat": exports.CONTEXT_PRESSURE_STAT_ID, [exports.CONTEXT_TOKENS_ATTRIBUTE]: String(usedTokens), [exports.CONTEXT_MODEL_ATTRIBUTE]: modelName }));
+}
+function installContextPressureProbe(slots) {
+    slots.inject("conversation.composer.dock", () => slots.register({
+        name: "conversation.composer.dock",
+        id: exports.CONTEXT_PRESSURE_STAT_ID,
+        order: 0,
+    }, ContextPressureProbe));
+}
+    };
+
     __registry["chat/context-meter/context-meter-styles.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -3362,7 +3433,7 @@ exports.CONTEXT_METER_CSS = exports.CONTEXT_REST_VAR = exports.CONTEXT_PIE_ATTRI
  * 主题把 corner-shape 全局设成 superellipse(1.5)（连 :before/:after 一起），border-radius: 50% 画出来
  * 是圆角方块，而伪元素又只能从自定义属性里取值
  *
- * 色阶与命中率同一套机制（见 ../ramp）：20% 之前一律绿、40% 起一律红。色只写在这份样式表里读数那一截的
+ * 色阶与命中率同一套机制（见 ../ramp）：通用模型 200K 之前一律绿、400K 起一律红。色只写在这份样式表里读数那一截的
  * color 上，浏览器半区读出来涂进 SVG，所以色值不能写成 var() 串
  */
 const ramp_1 = require("../ramp");
@@ -3420,8 +3491,8 @@ body[data-ds-dark-theme] {
   clip-path: inset(50%);
 }
 
-/* 六个色标：20 绿、24 浅绿、28 黄、32 橙黄、36 橙红、40 红。低于 20 一律绿，40 及以后一律红，读者不必
-   等到 50 才看见红。段规则只把这一段的两个端点挂上去（端点只是引用那组共用的色调，主题不同解析出来的
+/* 通用六个色标：200K 绿、240K 浅绿、280K 黄、320K 橙黄、360K 橙红、400K 红。低于 200K 一律绿，400K 及以后一律红，
+   读者不必等到 500K 才看见红。段规则只把这一段的两个端点挂上去（端点只是引用那组共用的色调，主题不同解析出来的
    就不同），插值交给浏览器的 color-mix；两条饱和段只有一个端点，所以恒色 */
 [${ramp_1.RAMP_SPAN_ATTRIBUTE}='${ramp_1.RAMP_SPAN_LOW}'] {
   --dsh-chat-ux-context-from: var(--dsh-chat-ux-tone-green);
@@ -3452,7 +3523,7 @@ body[data-ds-dark-theme] {
   --dsh-chat-ux-context-to: var(--dsh-chat-ux-tone-red);
 }
 
-/* 40 及以后：不必等到 50，两端都是红 */
+/* 400K 及以后：两端都是红 */
 [${ramp_1.RAMP_SPAN_ATTRIBUTE}='${ramp_1.RAMP_SPAN_HIGH}'] {
   --dsh-chat-ux-context-from: var(--dsh-chat-ux-tone-red);
 }

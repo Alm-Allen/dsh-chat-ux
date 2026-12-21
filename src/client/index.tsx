@@ -20,6 +20,7 @@ import {installCacheHitPill} from "./chat/cache-hit/cache-hit-pill"
 import {installComposerGlass} from "./chat/composer-glass/composer-glass"
 import {GLASS_ATTRIBUTE} from "./chat/composer-glass/composer-glass-styles"
 import {installContextMeterPie} from "./chat/context-meter/context-meter-pie"
+import {installContextPressureProbe} from "./chat/context-meter/context-pressure-probe"
 import {installFileMutationRow} from "./chat/file-mutation/file-mutation-row"
 import {installProgramCountReel} from "./chat/program-count/program-count-reel"
 import type {NativeSlots} from "./chat/native-entry"
@@ -296,6 +297,8 @@ export function apply(ctx: ClientContext): void {
     // 与 order、更低的 priority 接管它（内置是默认的 0），换成恒取一位小数、按四档取色的那一枚；
     // 档位读的是 dsh 自己那份 ui-chat 表单，读者的「简洁」与「详细」照旧生效
     installCacheHitPill(services.slots, services.configForms)
+    // 上下文占用饼按 token 绝对量着色，但 dsh 只把百分比放在 DOM 里；补一个不显示的会话座位读 contextPressure
+    installContextPressureProbe(services.slots)
     installTimelineSection(services.slots, services.configForms, () => services.reflect.get("locale") as LocaleLike | undefined)
     installReportSection(services.slots, () => services.reflect.get("sidebarRight") as TimelineSidebar | undefined,
         () => (services.reflect.get("locale") as LocaleLike | undefined)?.getSnapshot().active ?? navigator.language)
