@@ -46,8 +46,6 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.inject = void 0;
 exports.apply = apply;
 const caret_motion_1 = require("./chat/caret/caret-motion");
-const ask_notify_1 = require("./chat/notify/ask-notify");
-const done_notify_1 = require("./chat/notify/done-notify");
 const cache_hit_pill_1 = require("./chat/cache-hit/cache-hit-pill");
 const composer_glass_1 = require("./chat/composer-glass/composer-glass");
 const composer_glass_styles_1 = require("./chat/composer-glass/composer-glass-styles");
@@ -76,9 +74,6 @@ const timeline_section_1 = require("./chat/timeline/timeline-section");
  *
  * locale 服务刻意不在其中：卡片通过 ctx.reflect 读它，而没有 locale 插件时 reflect 返回 undefined、不抛错，
  * 所以没有它的部署照样能得到一张能用的卡片
- *
- * remote 与 sessions 也不在这里，理由不同：它们缺席时整块插件都不该消失，只有完成通知那一条用不了。
- * 那一条自己用 ctx.inject(["remote", "sessions"], …) 等它们就绪，见下面 syncNotify 之前那段注释
  */
 exports.inject = ["slots", "configForms"];
 // 浏览器侧入口
@@ -113,8 +108,6 @@ function apply(ctx) {
         liveDiff: settings_scope_1.DEFAULT_LIVE_DIFF,
         followOn: settings_scope_1.DEFAULT_FOLLOW_ON_APPEAR,
         sendFlight: settings_scope_1.DEFAULT_SEND_FLIGHT,
-        notifyAsk: settings_scope_1.DEFAULT_ASK_NOTIFY,
-        notifyDone: settings_scope_1.DEFAULT_DONE_NOTIFY,
     };
     // 插入符动效不是每一轮现读，而是常驻的 DOM 状态：配置一改就得重新落一次
     // （卡片上保存完不必刷新页面），插件卸下时也要把写过的东西撤干净。所以订阅由这里拿着，syncSettings 是唯一的入口
@@ -175,38 +168,6 @@ function apply(ctx) {
             return;
         glassDispose = (0, composer_glass_1.installComposerGlass)();
     };
-    // 系统通知的两条通道：等读者动手（ask）与任务结束（done）。卡片上那一个三档控件同时写两个字段，
-    // 所以两档一起读；各自关掉时只有自己那一块卸下。unfocused 与 always 两档都由模块现读，
-    // 档位一变不必重新安装——换档之后的下一条请求才用得上新值
-    let notifyDispose = null;
-    // 完成通知要读 remote 与 sessions 两个服务。它们不在这半区的 inject 里（那两个是必须依赖，
-    // 缺了整块插件都不加载），所以由下面的 ctx.inject 等它们就绪；这里存的是那条等待的把手
-    let doneNotifyFiber = null;
-    const stopDoneNotify = () => {
-        void doneNotifyFiber?.dispose();
-        doneNotifyFiber = null;
-    };
-    const startDoneNotify = () => {
-        if (doneNotifyFiber !== null)
-            return;
-        doneNotifyFiber = services.inject(["remote", "sessions"], (scoped) => {
-            const installed = (0, done_notify_1.installDoneNotify)(scoped, () => settings.notifyDone);
-            return () => installed.dispose();
-        });
-    };
-    const syncNotify = () => {
-        if (settings.notifyAsk === "off") {
-            notifyDispose?.();
-            notifyDispose = null;
-        }
-        else if (notifyDispose === null) {
-            notifyDispose = (0, ask_notify_1.installAskNotify)(() => settings.notifyAsk).dispose;
-        }
-        if (settings.notifyDone === "off")
-            stopDoneNotify();
-        else
-            startDoneNotify();
-    };
     let followHandle = null;
     const syncFollow = () => {
         if (!settings.followOn) {
@@ -227,10 +188,7 @@ function apply(ctx) {
         settings.liveDiff = value?.liveDiff ?? settings_scope_1.DEFAULT_LIVE_DIFF;
         settings.followOn = value?.followOnAppear ?? settings_scope_1.DEFAULT_FOLLOW_ON_APPEAR;
         settings.sendFlight = value?.sendFlight ?? settings_scope_1.DEFAULT_SEND_FLIGHT;
-        settings.notifyAsk = value?.notifyAsk ?? settings_scope_1.DEFAULT_ASK_NOTIFY;
-        settings.notifyDone = value?.notifyDone ?? settings_scope_1.DEFAULT_DONE_NOTIFY;
         syncGlass();
-        syncNotify();
         caret.resync();
         syncPie();
         syncAutoFold();
@@ -249,15 +207,6 @@ function apply(ctx) {
             document.body.removeAttribute(composer_glass_styles_1.GLASS_ATTRIBUTE);
         };
     }, "dsh-chat-ux: composer glass");
-    // 通知这两块自己管监听与排队，所以这里只负责按开关装卸，卸的时候把还开着的通知一起关掉
-    ctx.effect(() => {
-        syncNotify();
-        return () => {
-            notifyDispose?.();
-            notifyDispose = null;
-            stopDoneNotify();
-        };
-    }, "dsh-chat-ux: notifications");
     // dsh 自己按客户端给「工作步骤展示」的默认值：桌面端「标准」、网页端「详细」。这个插件的过程组行为
     // 是照着「标准」与「简洁」两档做的，所以网页端在读者没自己选过时补一次「标准」；读者选过之后一次都不再动手
     ctx.effect(() => (0, transcript_default_1.applyTranscriptViewDefault)(services.configForms), "dsh-chat-ux: work details default");
@@ -1069,713 +1018,6 @@ exports.DISCLOSURE_HEADER_SELECTOR = "[data-disclosure-header]";
 exports.DARK_THEME_ATTRIBUTE = "data-ds-dark-theme";
     };
 
-    __registry["chat/notify/ask-notify.js"] = function (module, exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.installAskNotify = installAskNotify;
-/**
- * 等读者动手时弹一条系统通知。
- *
- * dsh 把「等读者动手」的请求交给输入区座位接管，三种形态各带一条语义属性：
- *
- *   [data-question-key]         提问；计划审阅在它里面再套一层 [data-plan-review-key]
- *   [data-approval-key]         工具审批
- *
- * 只认这些属性，不认 class 名：class 带构建期 hash。
- *
- * 观察器只盯输入区座位，不盯整棵文档。聊天流每吐一个字都在变，而座位里只有输入框与这几张面板；
- * 回调本身只置一个标记，真正的扫描合到下一帧做一次，那一帧里也只有两次座位内的 querySelector。
- * 失焦与聚焦各自补一次扫描——「仅在未聚焦时」这一档要的正是那一刻。
- */
-const notice_tag_1 = require("./notice-tag");
-// 输入区座位。dsh 把提问、计划审阅与审批的面板都渲染在它里面
-const SEAT_SELECTOR = "[data-composer-seat]";
-// 座位在会话内容里，切会话时整块可能重挂。盯它的父容器（只看直接子元素）就能重新定位，
-// 而不必去看聊天流那一整棵树
-const SCROLL_SELECTOR = "[data-conversation-scroll]";
-// 三种请求各自的语义属性名
-const QUESTION_ATTRIBUTE = "data-question-key";
-const PLAN_REVIEW_ATTRIBUTE = "data-plan-review-key";
-const APPROVAL_ATTRIBUTE = "data-approval-key";
-// 正文截断：Windows 的通知卡片两行就折了，写更多也读不完
-const BODY_LIMIT = 140;
-// 座位一开始还没渲染出来时用的探针上限：静置之后没有别的时机再来问一次
-const SEAT_PROBE_LIMIT = 180;
-// 「这一块在跑」的回执，挂在根元素上。与那两片样式表同一个用途：出问题时先看它在不在
-const ROOT_ATTRIBUTE = "data-dsh-chat-ux-ask-notify";
-// 手动重扫的口子，给排查用：document.dispatchEvent(new Event("dsh-chat-ux:notify-now"))
-const RESCAN_EVENT = "dsh-chat-ux:notify-now";
-const ZH_COPY = {
-    question: "DSH 正在等待你回答",
-    plan: "DSH 正在等待你确认计划",
-    approval: "DSH 正在等待你确认",
-};
-const EN_COPY = {
-    question: "DSH is waiting for your answer",
-    plan: "DSH is waiting for you to approve the plan",
-    approval: "DSH is waiting for your approval",
-};
-// 这一页的文案跟着浏览器语言走。dsh 的语言服务不在这里注入：通知只有三行标题，
-// 为它拉一份必须依赖会让没有那个服务的部署整块不加载
-function noticeCopy() {
-    const language = typeof navigator === "undefined" ? "" : navigator.language;
-    return language.toLowerCase().split("-")[0] === "en" ? EN_COPY : ZH_COPY;
-}
-// 把一段文案压成一行并截断。面板里拿到的 textContent 带着换行与缩进
-function plainTextOf(element, limit) {
-    if (element === null)
-        return "";
-    const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
-    return text.length > limit ? text.slice(0, limit) + "…" : text;
-}
-/**
- * 装上通知。
- *
- * @param readMode - 现读的档位。每次要弹之前读一次，所以插件管理页上改完不必重新安装
- * @returns 卸下这一块，把还开着的通知一起关掉
- */
-function installAskNotify(readMode) {
-    // 这个环境没有通知能力（普通浏览器里被策略关掉），什么都不装
-    if (typeof Notification === "undefined")
-        return { dispose: () => undefined };
-    const copy = noticeCopy();
-    document.documentElement.setAttribute(ROOT_ATTRIBUTE, "");
-    // 通知过的请求。同一个请求只弹一次：面板被收起又展开不该再弹一遍
-    const notified = new Set();
-    // 还开着的通知，按请求 id。请求消失（读者答了）就关掉它
-    const open = new Map();
-    let seat = null;
-    let observer = null;
-    let host = null;
-    let hostObserver = null;
-    let probeHandle = 0;
-    let probeFrames = 0;
-    let scheduled = false;
-    let disposed = false;
-    // 窗口此刻在不在读者眼前。最小化、切到别的应用、页面被隐藏都算不在
-    const windowInSight = () => document.hasFocus() && document.visibilityState === "visible";
-    // 此刻座位里有哪些还在等读者的请求。只看座位内部，不扫整棵文档
-    const pendingRequests = () => {
-        const root = seat;
-        if (root === null)
-            return [];
-        const found = [];
-        const question = root.querySelector("[" + QUESTION_ATTRIBUTE + "]");
-        const plan = question === null ? null : question.querySelector("[" + PLAN_REVIEW_ATTRIBUTE + "]");
-        if (question !== null) {
-            const key = question.getAttribute(QUESTION_ATTRIBUTE) ?? "";
-            // 计划审阅借用同一张请求：里面套了那一层就说明这次要读者点的是计划，不是答题
-            if (key !== "") {
-                found.push(plan === null
-                    ? { key, title: copy.question, body: plainTextOf(question, BODY_LIMIT) }
-                    : { key, title: copy.plan, body: plainTextOf(plan.querySelector("h3") ?? plan, BODY_LIMIT) });
-            }
-        }
-        const approval = root.querySelector("[" + APPROVAL_ATTRIBUTE + "]");
-        if (approval !== null) {
-            const key = approval.getAttribute(APPROVAL_ATTRIBUTE) ?? "";
-            if (key !== "")
-                found.push({ key, title: copy.approval, body: plainTextOf(approval, BODY_LIMIT) });
-        }
-        return found;
-    };
-    const closeNotice = (key) => {
-        const notice = open.get(key);
-        if (notice === undefined)
-            return;
-        open.delete(key);
-        notice.close();
-    };
-    // 一次扫描：没通知过的补一条，已经不在座位里的关掉。所有的判断都发生在这里，
-    // 也就是一帧里的一次调用，不在每次 DOM 变更上
-    const flush = () => {
-        scheduled = false;
-        if (disposed)
-            return;
-        // 座位被整块换下来（切会话、轨迹页切换）：重新定位并换观察器
-        if (seat !== null && !seat.isConnected) {
-            seat = null;
-            watchSeat();
-        }
-        const mode = readMode();
-        if (mode === "off") {
-            for (const key of [...open.keys()])
-                closeNotice(key);
-            return;
-        }
-        const requests = pendingRequests();
-        const live = new Set(requests.map(request => request.key));
-        for (const key of [...open.keys()]) {
-            if (!live.has(key))
-                closeNotice(key);
-        }
-        if (mode === "unfocused" && windowInSight())
-            return;
-        for (const request of requests) {
-            if (notified.has(request.key))
-                continue;
-            notified.add(request.key);
-            try {
-                // tag 走短哈希，不用 request.key：它带着 sessionId 与 callId，长度可能顶破系统那一侧
-                // 通知标识的 64 字符上限，那条通知就会被静默丢弃。见 notice-tag
-                const notice = new Notification(request.title, {
-                    body: request.body,
-                    tag: (0, notice_tag_1.noticeTag)("ask", request.key),
-                    silent: false,
-                });
-                notice.onclick = () => {
-                    window.focus();
-                };
-                open.set(request.key, notice);
-            }
-            catch (error) {
-                // 系统通知被策略挡掉时只丢这一条，不要影响读者继续用页面
-                notified.delete(request.key);
-                console.warn("dsh-chat-ux: ask notification failed", error);
-            }
-        }
-    };
-    const schedule = () => {
-        if (scheduled || disposed)
-            return;
-        scheduled = true;
-        // 页面被隐藏（窗口最小化）时 rAF 不再跑，而那一刻正是「未聚焦时」要弹的时候。
-        // 隐藏期间改用微任务，它不受渲染帧暂停的影响
-        if (document.hidden) {
-            queueMicrotask(flush);
-            return;
-        }
-        requestAnimationFrame(flush);
-    };
-    // 座位在这几次请求之外还会重挂（切会话、轨迹页来回切），所以定位与观察绑定在一起；
-    // 已经挂在同一个座位上是空操作。父容器也一并盯住：它一变就再走一次这里
-    const watchSeat = () => {
-        const nextHost = document.querySelector(SCROLL_SELECTOR);
-        if (nextHost !== host || hostObserver === null) {
-            hostObserver?.disconnect();
-            host = nextHost;
-            if (nextHost !== null) {
-                hostObserver = new MutationObserver(() => watchSeat());
-                hostObserver.observe(nextHost, { childList: true });
-            }
-        }
-        const next = document.querySelector(SEAT_SELECTOR);
-        if (next === null) {
-            probe();
-            return;
-        }
-        if (next === seat && observer !== null)
-            return;
-        observer?.disconnect();
-        stopProbe();
-        seat = next;
-        observer = new MutationObserver(schedule);
-        observer.observe(next, { childList: true, subtree: true });
-        schedule();
-    };
-    const stopProbe = () => {
-        if (probeHandle !== 0)
-            cancelAnimationFrame(probeHandle);
-        probeHandle = 0;
-        probeFrames = 0;
-    };
-    // 等座位渲染出来。每帧一次 querySelector，找到就退场，跑满上限也退场
-    const probe = () => {
-        if (probeHandle !== 0)
-            return;
-        if (probeFrames > SEAT_PROBE_LIMIT)
-            return;
-        probeHandle = requestAnimationFrame(() => {
-            probeHandle = 0;
-            if (disposed)
-                return;
-            probeFrames += 1;
-            watchSeat();
-        });
-    };
-    // 窗口进出前台各补一次：提问出现时读者正在看，切走那一刻才该弹。
-    // 顺带重新定位一次座位——探针跑满上限之后没有别的时机再来问
-    const onWindowAttention = () => {
-        watchSeat();
-        schedule();
-    };
-    const onRescan = () => flush();
-    window.addEventListener("focus", onWindowAttention);
-    window.addEventListener("blur", onWindowAttention);
-    document.addEventListener("visibilitychange", onWindowAttention);
-    document.addEventListener(RESCAN_EVENT, onRescan);
-    watchSeat();
-    return {
-        dispose: () => {
-            if (disposed)
-                return;
-            disposed = true;
-            observer?.disconnect();
-            observer = null;
-            hostObserver?.disconnect();
-            hostObserver = null;
-            seat = null;
-            host = null;
-            stopProbe();
-            window.removeEventListener("focus", onWindowAttention);
-            window.removeEventListener("blur", onWindowAttention);
-            document.removeEventListener("visibilitychange", onWindowAttention);
-            document.removeEventListener(RESCAN_EVENT, onRescan);
-            for (const key of [...open.keys()])
-                closeNotice(key);
-            document.documentElement.removeAttribute(ROOT_ATTRIBUTE);
-        },
-    };
-}
-    };
-
-    __registry["chat/notify/notice-tag.js"] = function (module, exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.noticeTag = noticeTag;
-/**
- * 系统通知的 tag。
- *
- * 它与 origin 一起被拼成系统那一侧的通知标识，那条标识在 Windows 上卡在 64 个字符
- * （Win10 15063 之前只有 16）。Electron 44 把整条标识原样当 toast 的 Tag 交给系统，超限时
- * put_Tag 失败、通知被销毁，而销毁前的失败回调在 JS 侧没有对应实现——既不会有 show，也不会有 error。
- * 2026-11-02 那次「shown 在涨、屏幕不画」就是这样：done 那条把 sessionId 拼进 tag，53 个字符越了界。
- *
- * 所以 tag 只从种子算一个短哈希：同一个种子稳定落到同一条通知，不同种子几不碰撞，长度固定。
- * 通道前缀让两条通道互不替换——同一个哈希在两处同时出现时，后一条会把前一条顶掉。
- */
-function noticeTag(channel, seed) {
-    // FNV-1a 32 位。这里不需要抗碰撞强度，只要同一种子稳定、不同种子分开、越短越好
-    let hash = 0x811c9dc5;
-    for (let index = 0; index < seed.length; index += 1) {
-        hash ^= seed.charCodeAt(index);
-        hash = Math.imul(hash, 0x01000193) >>> 0;
-    }
-    return channel + "-" + hash.toString(36);
-}
-    };
-
-    __registry["chat/notify/done-notify.js"] = function (module, exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.installDoneNotify = installDoneNotify;
-/**
- * 任务结束时弹一条系统通知。
- *
- * 与 ask-notify 是两条独立通道。那一条读输入区座位上的三条语义属性——「有面板挂上来了」在 DOM 上
- * 有一个落点；「这一轮跑完了」没有，它只有会话的 running 落回 false。所以这一条不装观察器、不轮询，
- * 全部走 dsh 客户端本来就有的推送：
- *
- *   remote.$on('api-session/status')   agent 状态机，宿主 session-controller 直接转出来
- *   remote.$on('api-session/error')    agent 报错，同样由宿主转出来
- *   sessions.list                      会话标题，以及落回 false 时的二次确认
- *   sessions.binding(id).eventSource   这一轮怎么结束的：完成 / 出错 / 中断
- *   sessions.list.projectionsBySession 这一轮说了什么：turnOutline 的 response 预览
- *
- * 一条通知的来源可能不在当前窗口里：后台会话没有 window 里的事件，读不到 turn/end 的 reason，
- * 那时靠 api-session/error 这条并行的推送认出「出过错」，再认不出就按完成处理；
- * 没有 turnOutline 投影的会话，正文就退回成只有会话名与耗时。
- *
- * 几条同时到齐时排队，相邻两条之间至少隔 QUEUE_GAP_MS。
- */
-const notice_tag_1 = require("./notice-tag");
-// 相邻两条通知之间至少隔这么久。几条同时到齐时按这一档排队，不一起糊在屏幕上
-const QUEUE_GAP_MS = 3000;
-// running 落回 false 之后再等这么久才确认。同一批状态里它可能已经被下一轮重新叫起来
-const SETTLE_MS = 600;
-// 正文片段的截断长度。Windows 的通知卡片两行就折了
-const BODY_LIMIT = 120;
-// 「这一块在跑」的回执，挂在根元素上。与那两片样式表同一个用途：出问题时先看它在不在
-const ROOT_ATTRIBUTE = "data-dsh-chat-ux-done-notify";
-// 手动补扫的口子，给排查用：document.dispatchEvent(new Event("dsh-chat-ux:done-notify-now"))
-const RESCAN_EVENT = "dsh-chat-ux:done-notify-now";
-// 手动弹一条的口子，参数与走完整条链路时完全一样：
-//   dispatchEvent(new CustomEvent("dsh-chat-ux:done-notify-test", {detail: {title: "标题", body: "正文"}}))
-// 它绕开「什么时候触发」与「判定滤没滤」，只验这一条调用本身画不画得出来
-const PROBE_EVENT = "dsh-chat-ux:done-notify-test";
-const ZH_COPY = {
-    completed: "DSH 完成了这一轮",
-    failed: "DSH 这一轮出错了",
-    interrupted: "DSH 这一轮被中断了",
-    elapsed: (duration) => "耗时 " + duration,
-};
-const EN_COPY = {
-    completed: "DSH finished",
-    failed: "DSH hit an error",
-    interrupted: "DSH was interrupted",
-    elapsed: (duration) => "took " + duration,
-};
-// 这一页的文案跟着浏览器语言走。dsh 的语言服务刻意没有注入：通知只有四行标题，
-// 为它拉一份必须依赖会让没有那个服务的部署整块不加载
-function doneCopy() {
-    const language = typeof navigator === "undefined" ? "" : navigator.language;
-    return language.toLowerCase().split("-")[0] === "en" ? EN_COPY : ZH_COPY;
-}
-// 一分钟以内只报秒，一小时以内报分秒，再长报时分
-function formatElapsed(ms) {
-    const total = Math.max(0, Math.floor(ms / 1000));
-    if (total < 60)
-        return total + "s";
-    const minutes = Math.floor(total / 60);
-    if (minutes < 60)
-        return minutes + "m " + (total % 60) + "s";
-    return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
-}
-/**
- * 装上完成通知。
- *
- * @param ctx - 客户端根 context，用来现读 remote 与 sessions 两个服务
- * @param readMode - 现读的档位。每一条要弹之前读一次，插件管理页上改完不必重新安装
- * @returns 卸下这一块，把还在排队的与已经弹出来的一起收掉
- */
-function installDoneNotify(ctx, readMode) {
-    // 这个环境没有通知能力（普通浏览器里被策略关掉），什么都不装
-    if (typeof Notification === "undefined")
-        return { dispose: () => undefined };
-    // 调用方用 ctx.inject 等这两个服务就绪，所以这里一定读得到。真读不到时留一条 warn：
-    // 这一块在 2026-11-02 静默失效过一次——装载那一刻服务还没提供，函数提前返回空句柄，
-    // 之后没有任何时机再试，页面上就是「什么都不发生」而控制台一个字都没有
-    const remote = ctx.reflect.get("remote");
-    const sessions = ctx.reflect.get("sessions");
-    if (remote === undefined || remote === null || sessions === undefined || sessions === null) {
-        console.warn("dsh-chat-ux: done notify needs the remote and sessions services");
-        return { dispose: () => undefined };
-    }
-    // 可选：这一轮结束时有没有面板正等着读者。拿不到就不做这条互斥
-    const sessionStatus = ctx.reflect.get("uiSession")?.sessionStatus ?? null;
-    const copy = doneCopy();
-    // 这一轮是什么时候开始的。装上那一刻已经在跑的那一轮按装上的时刻起算，比真实值短
-    const runningSince = new Map();
-    // 这一轮里报过错。下一轮起来时清掉，于是错只算在出错的那一轮上
-    const errored = new Set();
-    // 每个会话各自等一次确认。同一批 status 里可能有好几个会话一起落回 false
-    const settleTimers = new Map();
-    // 还开着的通知，卸下时一起关掉
-    const open = new Set();
-    // 等着弹的。几条同时到齐时按 QUEUE_GAP_MS 一条一条放
-    const queue = [];
-    let lastShownAt = 0;
-    let pumpTimer = 0;
-    let disposed = false;
-    // 上一次见到的 running，用来从 sessions.list 的通知里认出「刚刚落回 false」
-    const lastRunning = new Map();
-    // 排查用的一本账。挂在 window 上而不是只打控制台：console.debug 在 DevTools 里默认被滤掉，
-    // 「什么都没看到」与「一次都没发生」长得一模一样。2026-11-02 就卡在这一步
-    // installed / closed 两栏是给「弹出来了又被收走」这一类问题用的：
-    // ctx.inject 在依赖服务变化时会卸下重装，而 dispose 会 close 掉所有还开着的通知。
-    // 若那一瞬间正好弹了一条，页面上就是 shown 加一、屏幕什么都不出现
-    // drawn / errors 两栏来自通知自己的 onshow 与 onerror。shown 只说明 new Notification 没抛错，
-    // 系统那一侧画没画只有这两个事件知道——2026-11-02 的「shown 在涨、屏幕不画」就卡在这一层
-    // lastTitle / lastBody / lastSessionId / lastTag 留着最近一条真实通知的原料，可以在控制台原样重放它
-    // lastTag 也要留着：Windows 那条 tag 的上限是 64 个字符，而它由 origin 与 tag 拼出来，
-    // 一条画不出来、把 tag 换成短的又能画的形状，就长在这里
-    const tally = {
-        listEvents: 0, statusEvents: 0, settles: 0, enqueued: 0, shown: 0, failures: 0,
-        installed: 0, closed: 0, drawn: 0, errors: 0,
-        lastTitle: "", lastBody: "", lastSessionId: "", lastTag: "", last: "",
-    };
-    tally.installed += 1;
-    const publishTally = () => {
-        // 挂在 window 上方便控制台直接取；tsconfig 的 lib 里没有这个自定义字段，所以走断言。
-        // 全局那份跨实例累积，所以 installed 涨到 2 就说明这一块被卸下重装过
-        ;
-        window.__dshDoneNotify = tally;
-        document.documentElement.setAttribute(ROOT_ATTRIBUTE + "-tally", "list=" + tally.listEvents + " status=" + tally.statusEvents + " settle=" + tally.settles
-            + " queue=" + tally.enqueued + " shown=" + tally.shown + " fail=" + tally.failures
-            + " closed=" + tally.closed + " inst=" + tally.installed
-            + " drawn=" + tally.drawn + " err=" + tally.errors
-            + " taglen=" + tally.lastTag.length);
-    };
-    // 窗口此刻在不在读者眼前。最小化、切到别的应用、页面被隐藏都算不在
-    const windowInSight = () => document.hasFocus() && document.visibilityState === "visible";
-    const sessionTitleOf = (sessionId) => sessions.list.getSnapshot().byId[sessionId]?.displayTitle ?? sessionId;
-    // 这一轮是怎么结束的。窗口里最后一条 turn/end 说了算；读不到就看这一轮报没报过错
-    const outcomeOf = (sessionId) => {
-        const entries = sessions.binding(sessionId)?.eventSource.getSnapshot().entries ?? [];
-        for (let index = entries.length - 1; index >= 0; index -= 1) {
-            const entry = entries[index];
-            if (entry?.type !== "event")
-                continue;
-            const event = entry.event;
-            if (event?.type !== "turn/end")
-                continue;
-            const kind = event.data?.reason?.kind;
-            if (kind === "error")
-                return "failed";
-            if (kind === "aborted" || kind === "interrupted")
-                return "interrupted";
-            return "completed";
-        }
-        return errored.has(sessionId) ? "failed" : "completed";
-    };
-    // 这一轮它说了什么。turnOutline 只对连上来的会话持有，读不到就空着
-    const snippetOf = (sessionId) => {
-        const outline = sessions.list.getSnapshot().projectionsBySession[sessionId]?.values.turnOutline;
-        if (!Array.isArray(outline) || outline.length === 0)
-            return "";
-        const last = outline[outline.length - 1];
-        const text = (last?.response ?? "").trim();
-        if (text === "")
-            return "";
-        return text.length > BODY_LIMIT ? text.slice(0, BODY_LIMIT) + "…" : text;
-    };
-    // 这一轮结束时还有面板在等读者：ask-notify 已经弹过那一条，这一条不再弹
-    const waitingForReader = (sessionId) => sessionStatus?.getSnapshot().get(sessionId)?.pendingInteraction !== undefined;
-    // 把一条放进队列，并叫一次泵
-    const enqueue = (sessionId, since) => {
-        if (disposed)
-            return;
-        const mode = readMode();
-        if (mode === "off")
-            return;
-        if (mode === "unfocused" && windowInSight())
-            return;
-        if (waitingForReader(sessionId))
-            return;
-        tally.enqueued += 1;
-        tally.last = "enqueue " + sessionId;
-        publishTally();
-        const outcome = outcomeOf(sessionId);
-        const title = outcome === "failed"
-            ? copy.failed
-            : outcome === "interrupted" ? copy.interrupted : copy.completed;
-        const lines = [sessionTitleOf(sessionId)];
-        if (since !== undefined)
-            lines.push(copy.elapsed(formatElapsed(Date.now() - since)));
-        const snippet = snippetOf(sessionId);
-        if (snippet !== "")
-            lines.push(snippet);
-        queue.push({ sessionId, title, body: lines.join("\n") });
-        pump();
-    };
-    // 弹出队首那一条。失败只丢这一条，不要影响读者继续用页面
-    const show = (notice) => {
-        // 最近一条真实通知的原料。控制台里可以原样重放它，用来分辨「内容画不出来」
-        // 与「这一次画不出来」——probe 不带 detail 时用的就是这三项
-        tally.lastSessionId = notice.sessionId;
-        tally.lastTitle = notice.title;
-        tally.lastBody = notice.body;
-        try {
-            const tag = (0, notice_tag_1.noticeTag)("done", notice.sessionId);
-            tally.lastTag = tag;
-            const notification = new Notification(notice.title, {
-                body: notice.body,
-                tag,
-                silent: false,
-            });
-            notification.onclick = () => {
-                window.focus();
-            };
-            notification.onclose = () => {
-                open.delete(notification);
-            };
-            // 系统那一侧到底画没画。new Notification 不抛错只说明请求递出去了，画没画是另一回事。
-            // 注意这两个事件不一定成对出现：tag 越界那一类拒绝会让宿主在生成阶段直接销毁通知，
-            // 连 error 都不会派发——2026-11-02 就是靠 drawn 一直是 0 才把方向转到 tag 上的
-            notification.onshow = () => {
-                tally.drawn += 1;
-                tally.last = "drawn " + notice.sessionId;
-                publishTally();
-            };
-            notification.onerror = () => {
-                tally.errors += 1;
-                tally.last = "error " + notice.sessionId;
-                publishTally();
-            };
-            open.add(notification);
-            tally.shown += 1;
-            // 弹出去那一刻窗口在不在前台。Windows 对「前台窗口所在的应用」会抑制 toast 横幅，
-            // 只把它收进通知中心；记下这一项，才知道「没看到」是系统没画，还是我们没弹
-            tally.last = "shown " + notice.sessionId
-                + " focused=" + (document.hasFocus() ? "1" : "0")
-                + " visible=" + document.visibilityState;
-            publishTally();
-        }
-        catch (error) {
-            tally.failures += 1;
-            tally.last = "failed: " + (error instanceof Error ? error.message : String(error));
-            publishTally();
-            console.warn("dsh-chat-ux: done notification failed", error);
-        }
-    };
-    // 队列泵：第一条立即弹，之后每 QUEUE_GAP_MS 弹一条
-    const pump = () => {
-        if (disposed || queue.length === 0)
-            return;
-        const wait = Math.max(0, lastShownAt + QUEUE_GAP_MS - Date.now());
-        if (wait > 0) {
-            if (pumpTimer !== 0)
-                return;
-            pumpTimer = window.setTimeout(() => {
-                pumpTimer = 0;
-                pump();
-            }, wait);
-            return;
-        }
-        const next = queue.shift();
-        if (next === undefined)
-            return;
-        lastShownAt = Date.now();
-        show(next);
-        pump();
-    };
-    // running 落回 false：等 SETTLE_MS 再确认一次，期间又被叫起来就不算结束
-    const settle = (sessionId) => {
-        const pending = settleTimers.get(sessionId);
-        if (pending !== undefined)
-            window.clearTimeout(pending);
-        const timer = window.setTimeout(() => {
-            settleTimers.delete(sessionId);
-            if (disposed)
-                return;
-            tally.settles += 1;
-            tally.last = "settle " + sessionId;
-            publishTally();
-            if (sessions.list.getSnapshot().byId[sessionId]?.running === true)
-                return;
-            const since = runningSince.get(sessionId);
-            runningSince.delete(sessionId);
-            enqueue(sessionId, since);
-            errored.delete(sessionId);
-        }, SETTLE_MS);
-        settleTimers.set(sessionId, timer);
-    };
-    // 次触发源：remote.$on 的 status 事件。它比 list 快（不经过合批），负责补齐起点与出错标记；
-    // 收不到也不影响主路——两条一起喂同一套桶，重复的翻转由 lastRunning 去重
-    const onSessionStatus = (sessionId, running) => {
-        if (disposed)
-            return;
-        tally.statusEvents += 1;
-        if (running) {
-            // 上一轮刚落回 false、还没到确认点就又起来了：撤掉那次确认，重记起点，
-            // 否则第二轮会接着第一轮的起点算耗时
-            const pending = settleTimers.get(sessionId);
-            if (pending !== undefined) {
-                window.clearTimeout(pending);
-                settleTimers.delete(sessionId);
-            }
-            runningSince.set(sessionId, Date.now());
-            lastRunning.set(sessionId, true);
-            errored.delete(sessionId);
-            publishTally();
-            return;
-        }
-        lastRunning.set(sessionId, false);
-        settle(sessionId);
-        publishTally();
-    };
-    // 只有正在跑的那一轮才记账：这条事件也会在后台激活失败时报一次，那时它不属于任何一轮
-    const onSessionError = (sessionId) => {
-        if (disposed)
-            return;
-        if (!runningSince.has(sessionId))
-            return;
-        errored.add(sessionId);
-    };
-    // 只验「这条调用画不画得出来」：走与真实通知完全相同的 show()。不带 detail 时重放
-    // 最近一条真实通知的原文与 sessionId（tag 也跟着一样），于是它与真实那一条只差触发时机；
-    // 带 detail 时用它给的标题正文，sessionId 固定成 probe，tag 与真实那一条不同
-    const onProbe = (event) => {
-        const detail = event.detail;
-        const replay = tally.lastTitle !== "";
-        show({
-            sessionId: detail?.sessionId ?? (replay ? tally.lastSessionId : "probe"),
-            title: detail?.title ?? (replay ? tally.lastTitle : copy.completed),
-            body: detail?.body ?? (replay ? tally.lastBody : "probe"),
-        });
-    };
-    // 排查用：把还在等着确认的那几条立即确认掉，并放行队列。
-    // 先看根属性上的 -tally 那一条：list= 是列表通知的次数，它一直是 0 就说明这条订阅也没在工作
-    const onRescan = () => {
-        tally.last = "rescan";
-        publishTally();
-        for (const [sessionId, timer] of settleTimers) {
-            window.clearTimeout(timer);
-            settleTimers.delete(sessionId);
-            const since = runningSince.get(sessionId);
-            runningSince.delete(sessionId);
-            enqueue(sessionId, since);
-            errored.delete(sessionId);
-        }
-        pump();
-    };
-    // 主触发源：sessions.list 的订阅。它走客户端自己的 Notifier（microtask 合批），
-    // 不依赖 remote.$on 那条通道——那条要求连接是 interactions=answer，桌面端未必满足。
-    // 这里只认「上一次是 true、这一次是 false」那一次翻转，别的一概不管
-    const onListChange = () => {
-        if (disposed)
-            return;
-        tally.listEvents += 1;
-        const byId = sessions.list.getSnapshot().byId;
-        for (const [sessionId, summary] of Object.entries(byId)) {
-            const running = summary?.running === true;
-            const previous = lastRunning.get(sessionId);
-            lastRunning.set(sessionId, running);
-            if (previous !== true || running)
-                continue;
-            if (!runningSince.has(sessionId))
-                runningSince.set(sessionId, Date.now());
-            settle(sessionId);
-        }
-        if (queue.length > 0)
-            pump();
-        publishTally();
-    };
-    // 起点：装上那一刻正在跑的会话按现在算
-    const baseline = Date.now();
-    for (const [sessionId, summary] of Object.entries(sessions.list.getSnapshot().byId)) {
-        const running = summary?.running === true;
-        lastRunning.set(sessionId, running);
-        if (running)
-            runningSince.set(sessionId, baseline);
-    }
-    // 主路先接上。列表订阅不需要任何前提，它一定在
-    const unsubscribeList = sessions.list.subscribe(onListChange);
-    document.addEventListener(RESCAN_EVENT, onRescan);
-    document.addEventListener(PROBE_EVENT, onProbe);
-    // 次路（status 与 error 事件）挂不上就算了：连接不是 interactions=answer 时 $on 会抛，
-    // 那时只走列表那条路，起点记不精确、出错认不出，但完成通知照常。
-    // 2026-11-02 排查到的形状正是「标记在、弹窗不来」——那时 $on 是唯一的路，而它没接上
-    const unsubscribers = [unsubscribeList];
-    try {
-        unsubscribers.push(remote.$on("api-session/status", onSessionStatus));
-        unsubscribers.push(remote.$on("api-session/error", onSessionError));
-    }
-    catch (error) {
-        tally.last = "events unavailable: " + (error instanceof Error ? error.message : String(error));
-        console.warn("dsh-chat-ux: done notify falls back to the session list", error);
-    }
-    publishTally();
-    document.documentElement.setAttribute(ROOT_ATTRIBUTE, "");
-    return {
-        dispose: () => {
-            if (disposed)
-                return;
-            disposed = true;
-            for (const unsubscribe of unsubscribers)
-                unsubscribe();
-            document.removeEventListener(RESCAN_EVENT, onRescan);
-            document.removeEventListener(PROBE_EVENT, onProbe);
-            if (pumpTimer !== 0)
-                window.clearTimeout(pumpTimer);
-            pumpTimer = 0;
-            for (const timer of settleTimers.values())
-                window.clearTimeout(timer);
-            settleTimers.clear();
-            queue.length = 0;
-            tally.closed += open.size;
-            if (open.size > 0)
-                tally.last = "dispose closed " + open.size;
-            publishTally();
-            for (const notification of open)
-                notification.close();
-            open.clear();
-            document.documentElement.removeAttribute(ROOT_ATTRIBUTE);
-        },
-    };
-}
-    };
-
     __registry["chat/cache-hit/cache-hit-pill.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -1988,7 +1230,7 @@ const hitReelMirror = createSettingMirror(settings_scope_1.DEFAULT_HIT_REEL, sec
     __registry["settings/settings-scope.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DEFAULT_DONE_NOTIFY = exports.DEFAULT_ASK_NOTIFY = exports.DEFAULT_SEND_FLIGHT = exports.DEFAULT_FOLLOW_ON_APPEAR = exports.DEFAULT_LIVE_DIFF = exports.DEFAULT_COMPOSER_GLASS = exports.DEFAULT_CONTEXT_PIE = exports.DEFAULT_HIT_REEL = exports.DEFAULT_CARET_MOTION = exports.DEFAULT_AUTO_FOLD = void 0;
+exports.DEFAULT_SEND_FLIGHT = exports.DEFAULT_FOLLOW_ON_APPEAR = exports.DEFAULT_LIVE_DIFF = exports.DEFAULT_COMPOSER_GLASS = exports.DEFAULT_CONTEXT_PIE = exports.DEFAULT_HIT_REEL = exports.DEFAULT_CARET_MOTION = exports.DEFAULT_AUTO_FOLD = void 0;
 // 下面每个默认值在 host 侧 src/index.ts 里都有一份，改一处就要改另一处
 // 思考行、过程组与程序行自己开合，这是本插件的主要效果
 exports.DEFAULT_AUTO_FOLD = true;
@@ -2006,10 +1248,6 @@ exports.DEFAULT_LIVE_DIFF = true;
 exports.DEFAULT_FOLLOW_ON_APPEAR = true;
 // 发送那一下，整张输入卡片收成落点那条气泡。关掉时气泡直接出现在那里
 exports.DEFAULT_SEND_FLIGHT = true;
-// 等读者动手时的系统通知。默认一律弹：它停下来等你这件事本身就要紧，不挑窗口在不在前台
-exports.DEFAULT_ASK_NOTIFY = "always";
-// 任务结束时的系统通知。默认也一律弹：跑完了正是读者想知道的时刻，与「等读者动手」同一档
-exports.DEFAULT_DONE_NOTIFY = "always";
     };
 
     __registry["chat/cache-hit/cache-hit-styles.js"] = function (module, exports, require) {
@@ -8242,10 +7480,6 @@ const COMPOSER_GLASS_FIELD = "composerGlass";
 const LIVE_DIFF_FIELD = "liveDiff";
 const FOLLOW_FIELD = "followOnAppear";
 const SEND_FLIGHT_FIELD = "sendFlight";
-// 通知这一行管两个字段：读者动手时的提问/审批，与任务结束。控件只有一个，
-// 改动时两个字段一起写，于是「关掉通知」是一下子关掉两条通道
-const NOTIFY_FIELD = "notifyAsk";
-const NOTIFY_DONE_FIELD = "notifyDone";
 const ZH_COPY = {
     summary: () => "光标动效、读数、输入框玻璃与发送气泡都在这里调。",
     autoFoldLabel: "自动开合",
@@ -8274,14 +7508,6 @@ const ZH_COPY = {
     sendFlightLabel: "发送气泡形变",
     sendFlightHint: "发出之后，一块与输入框同形同色的方块从输入框上沿升起，带在里面的就是刚发的那句话，一边收窄一边折行、"
         + "换成气泡的颜色，落成落点那条气泡。关掉就回到 dsh 原来的样子。",
-    notifyLabel: "窗口通知",
-    notifyHint: "两件事各弹一条 Windows 通知，这一个档位管住两条：AI 在等你回答、等你确认、或者交了一份计划；"
-        + "以及它把这一轮跑完了。等待那一条的正文是它写的那段内容，完成那一条是会话名、耗时与它最后说的几句，"
-        + "几条同时到齐时依次弹出，间隔三秒。"
-        + "「未聚焦时」只在窗口不在前台时弹，你正看着它就不打扰；「无论何时」一律弹。",
-    notifyOff: "关",
-    notifyUnfocused: "未聚焦时",
-    notifyAlways: "无论何时",
     overridden: "已覆盖",
     reset: "重置",
     failed: "保存未生效，请重试。",
@@ -8322,15 +7548,6 @@ const EN_COPY = {
     sendFlightHint: "Once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed. "
         + "It narrows and re-wraps as it goes, then turns into the colour of the bubble it lands on. "
         + "Off restores dsh's own behaviour.",
-    notifyLabel: "Window notifications",
-    notifyHint: "Two things pop a Windows notification, and this one setting governs both: the AI waiting on your answer, "
-        + "your approval, or a plan it handed you; and it finishing a turn. The waiting note carries what it wrote, "
-        + "the finished one carries the session name, how long it took and its closing lines; several at once queue "
-        + "up three seconds apart. \"Unfocused\" only fires while the window sits in the background, so it never "
-        + "interrupts you while you are reading; \"Always\" fires every time.",
-    notifyOff: "Off",
-    notifyUnfocused: "Unfocused",
-    notifyAlways: "Always",
     overridden: "Overridden",
     reset: "Reset",
     failed: "The save did not take effect. Please try again.",
@@ -8362,7 +7579,6 @@ function ChatUxConfigCard({ scope, locale, view }) {
     const liveDiffOn = storedLiveDiff(snapshot.value);
     const caretMode = storedCaret(snapshot.value);
     const sendFlightOn = storedSendFlight(snapshot.value);
-    const notifyMode = storedNotify(snapshot.value);
     const unavailable = snapshot.status === "unavailable";
     const readOnly = snapshot.writable === false;
     const controlsDisabled = saving || unavailable || readOnly;
@@ -8370,11 +7586,6 @@ function ChatUxConfigCard({ scope, locale, view }) {
         { value: "off", label: copy.caretOff },
         { value: "move", label: copy.caretMove },
         { value: "typing", label: copy.caretTyping },
-    ];
-    const notifyOptionList = [
-        { value: "off", label: copy.notifyOff },
-        { value: "unfocused", label: copy.notifyUnfocused },
-        { value: "always", label: copy.notifyAlways },
     ];
     if (view === "summary")
         return (0, jsx_runtime_1.jsx)(jsx_runtime_1.Fragment, { children: copy.summary() });
@@ -8398,34 +7609,10 @@ function ChatUxConfigCard({ scope, locale, view }) {
         setSaveFailed(userLayerHasField(scope.getSnapshot().user, field));
         setSaving(false);
     };
-    // 通知这一行管两个字段：读者动手时的提问/审批，与任务结束。一个控件同时写两条，
-    // 读回时两个都要落地才算成功，重置也成对——「关掉通知」于是是一下子关掉两条通道
-    const writeNotify = async (next) => {
-        setSaving(true);
-        setSaveFailed(false);
-        const accepted = await scope.set(NOTIFY_FIELD, next);
-        const doneAccepted = await scope.set(NOTIFY_DONE_FIELD, next);
-        const value = scope.getSnapshot().value;
-        const landed = accepted && doneAccepted
-            && storedNotify(value) === next
-            && storedNotifyDone(value) === next;
-        setSaveFailed(!landed);
-        setSaving(false);
-    };
-    const resetNotify = async () => {
-        setSaving(true);
-        setSaveFailed(false);
-        await scope.unset(NOTIFY_FIELD);
-        await scope.unset(NOTIFY_DONE_FIELD);
-        const user = scope.getSnapshot().user;
-        setSaveFailed(userLayerHasField(user, NOTIFY_FIELD) || userLayerHasField(user, NOTIFY_DONE_FIELD));
-        setSaving(false);
-    };
     // 一行开关的骨架：标签、说明、覆盖徽标、控件；用户层盖过这个字段时才挂徽标与重置。
     // indented 只给子开关用：缩进一格、左边挂一条竖线，读起来属于上面那一行。
-    // 通知那一行是个例外：一个控件管两个字段（见 writeNotify），所以覆盖徽标与重置都看那两个
-    const rowChrome = (field, label, hint, control, indented = false, overridden = userLayerHasField(snapshot.user, field), onReset = () => void resetField(field)) => ((0, jsx_runtime_1.jsxs)("div", { className: indented ? config_card_styles_1.CARD_CLASS.row + " " + config_card_styles_1.CARD_CLASS.childRow : config_card_styles_1.CARD_CLASS.row, children: [(0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.rowText, children: [(0, jsx_runtime_1.jsx)("div", { className: config_card_styles_1.CARD_CLASS.labelLine, children: (0, jsx_runtime_1.jsx)("span", { className: config_card_styles_1.CARD_CLASS.label, children: label }) }), (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.hint, children: hint })] }), overridden && ((0, jsx_runtime_1.jsxs)("span", { className: config_card_styles_1.CARD_CLASS.badges, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Tag, { tone: "neutral", children: copy.overridden }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: config_card_styles_1.CARD_CLASS.reset, disabled: controlsDisabled, onClick: onReset, children: copy.reset })] })), control] }));
-    return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.form, "data-plugin-config-form": "dsh-chat-ux", children: [readOnly && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.readOnly }), rowChrome(AUTO_FOLD_FIELD, copy.autoFoldLabel, copy.autoFoldHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: autoFoldOn, disabled: controlsDisabled, label: copy.autoFoldLabel, onChange: (next) => void writeField(AUTO_FOLD_FIELD, next, storedAutoFold) }))), rowChrome(FOLLOW_FIELD, copy.followLabel, copy.followHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: followOn, disabled: controlsDisabled, label: copy.followLabel, onChange: (next) => void writeField(FOLLOW_FIELD, next, storedFollow) }))), rowChrome(CARET_FIELD, copy.caretLabel, copy.caretHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-caret", value: caretMode, options: caretOptionList, onChange: (next) => void writeField(CARET_FIELD, next, storedCaret), label: copy.caretLabel, disabled: controlsDisabled, className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(NOTIFY_FIELD, copy.notifyLabel, copy.notifyHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-notify", value: notifyMode, options: notifyOptionList, onChange: (next) => void writeNotify(next), label: copy.notifyLabel, disabled: controlsDisabled, className: config_card_styles_1.CARD_CLASS.segment })), false, userLayerHasField(snapshot.user, NOTIFY_FIELD) || userLayerHasField(snapshot.user, NOTIFY_DONE_FIELD), () => void resetNotify()), rowChrome(HIT_REEL_FIELD, copy.reelLabel, copy.reelHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: reelOn, disabled: controlsDisabled, label: copy.reelLabel, onChange: (next) => void writeField(HIT_REEL_FIELD, next, storedHitReel) }))), rowChrome(CONTEXT_PIE_FIELD, copy.pieLabel, copy.pieHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: pieOn, disabled: controlsDisabled, label: copy.pieLabel, onChange: (next) => void writeField(CONTEXT_PIE_FIELD, next, storedContextPie) }))), rowChrome(COMPOSER_GLASS_FIELD, copy.glassLabel, copy.glassHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: glassOn, disabled: controlsDisabled, label: copy.glassLabel, onChange: (next) => void writeField(COMPOSER_GLASS_FIELD, next, storedGlass) }))), rowChrome(LIVE_DIFF_FIELD, copy.liveDiffLabel, copy.liveDiffHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: liveDiffOn, disabled: controlsDisabled, label: copy.liveDiffLabel, onChange: (next) => void writeField(LIVE_DIFF_FIELD, next, storedLiveDiff) }))), rowChrome(SEND_FLIGHT_FIELD, copy.sendFlightLabel, copy.sendFlightHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: sendFlightOn, disabled: controlsDisabled, label: copy.sendFlightLabel, onChange: (next) => void writeField(SEND_FLIGHT_FIELD, next, storedSendFlight) }))), saveFailed && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.failed, role: "status", children: copy.failed })] }));
+    const rowChrome = (field, label, hint, control, indented = false) => ((0, jsx_runtime_1.jsxs)("div", { className: indented ? config_card_styles_1.CARD_CLASS.row + " " + config_card_styles_1.CARD_CLASS.childRow : config_card_styles_1.CARD_CLASS.row, children: [(0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.rowText, children: [(0, jsx_runtime_1.jsx)("div", { className: config_card_styles_1.CARD_CLASS.labelLine, children: (0, jsx_runtime_1.jsx)("span", { className: config_card_styles_1.CARD_CLASS.label, children: label }) }), (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.hint, children: hint })] }), userLayerHasField(snapshot.user, field) && ((0, jsx_runtime_1.jsxs)("span", { className: config_card_styles_1.CARD_CLASS.badges, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Tag, { tone: "neutral", children: copy.overridden }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: config_card_styles_1.CARD_CLASS.reset, disabled: controlsDisabled, onClick: () => void resetField(field), children: copy.reset })] })), control] }));
+    return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.form, "data-plugin-config-form": "dsh-chat-ux", children: [readOnly && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.readOnly }), rowChrome(AUTO_FOLD_FIELD, copy.autoFoldLabel, copy.autoFoldHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: autoFoldOn, disabled: controlsDisabled, label: copy.autoFoldLabel, onChange: (next) => void writeField(AUTO_FOLD_FIELD, next, storedAutoFold) }))), rowChrome(FOLLOW_FIELD, copy.followLabel, copy.followHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: followOn, disabled: controlsDisabled, label: copy.followLabel, onChange: (next) => void writeField(FOLLOW_FIELD, next, storedFollow) }))), rowChrome(CARET_FIELD, copy.caretLabel, copy.caretHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-caret", value: caretMode, options: caretOptionList, onChange: (next) => void writeField(CARET_FIELD, next, storedCaret), label: copy.caretLabel, disabled: controlsDisabled, className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(HIT_REEL_FIELD, copy.reelLabel, copy.reelHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: reelOn, disabled: controlsDisabled, label: copy.reelLabel, onChange: (next) => void writeField(HIT_REEL_FIELD, next, storedHitReel) }))), rowChrome(CONTEXT_PIE_FIELD, copy.pieLabel, copy.pieHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: pieOn, disabled: controlsDisabled, label: copy.pieLabel, onChange: (next) => void writeField(CONTEXT_PIE_FIELD, next, storedContextPie) }))), rowChrome(COMPOSER_GLASS_FIELD, copy.glassLabel, copy.glassHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: glassOn, disabled: controlsDisabled, label: copy.glassLabel, onChange: (next) => void writeField(COMPOSER_GLASS_FIELD, next, storedGlass) }))), rowChrome(LIVE_DIFF_FIELD, copy.liveDiffLabel, copy.liveDiffHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: liveDiffOn, disabled: controlsDisabled, label: copy.liveDiffLabel, onChange: (next) => void writeField(LIVE_DIFF_FIELD, next, storedLiveDiff) }))), rowChrome(SEND_FLIGHT_FIELD, copy.sendFlightLabel, copy.sendFlightHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: sendFlightOn, disabled: controlsDisabled, label: copy.sendFlightLabel, onChange: (next) => void writeField(SEND_FLIGHT_FIELD, next, storedSendFlight) }))), saveFailed && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.failed, role: "status", children: copy.failed })] }));
 }
 function storedAutoFold(value) {
     return value?.autoFold ?? settings_scope_1.DEFAULT_AUTO_FOLD;
@@ -8450,14 +7637,6 @@ function storedCaret(value) {
 }
 function storedSendFlight(value) {
     return value?.sendFlight ?? settings_scope_1.DEFAULT_SEND_FLIGHT;
-}
-// 控件显示的档位。两个字段理论上可以不同（旧版本的配置里只有 ask 这一个），
-// 这时按 ask 显示：它先来，读者认的也是它
-function storedNotify(value) {
-    return value?.notifyAsk ?? settings_scope_1.DEFAULT_ASK_NOTIFY;
-}
-function storedNotifyDone(value) {
-    return value?.notifyDone ?? settings_scope_1.DEFAULT_DONE_NOTIFY;
 }
 function nonEmpty(value) {
     if (typeof value !== "string" || value === "")

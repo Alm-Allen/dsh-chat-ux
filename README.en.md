@@ -30,7 +30,6 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 - **Context occupancy as a pie**: the ring becomes a solid 16px pie. Its six-stop colour scale follows token usage rather than the percentage: standard models use 200K green, 240K light green, 280K yellow, 320K orange-yellow, 360K red-orange and 400K red (green below 200K, red from 400K); models whose name matches `gpt.*?astra` (the GPT Astra series) use 150K green, 162.5K light green, 175K yellow, 187.5K orange-yellow, 200K red-orange and 272K red (green below 150K, red from 272K). The reading takes the same colour. The occupied slice is cut from the disc and pushed out along the bisector, with a constant 1.2px gap; turn the whole pie off on the Plugins page and dsh's own ring comes back. The percentage beside it pops too.
 - **Composer glass** (on by default): the input card itself gets a translucent base, a backdrop blur of 22px at 130% saturation, plus a top highlight, an inner rim and a bottom inner shadow. The send button (stop while it runs) and the add button on the left wear the same material. The stats row below and the cards above are untouched, and no fade band is drawn above the composer. A switch on the Plugins page turns it off.
 - **Composer scrollbars are hidden**: the main composer's scroll container and the composer textarea stop showing them. The wheel and the keyboard still scroll, and content past fourteen lines still scrolls. Always on, no switch.
-- **Window notifications**: two channels, both switchable. When DSH stops and waits on you — a question, a plan to approve, a tool call to allow — a Windows notification pops up carrying what it just wrote (one line, truncated at 140 characters) rather than a fixed line of copy. When a turn ends, another one pops up with the session name, how long it took and the opening of the reply, its title saying finished / hit an error / was interrupted; several turns ending together queue up three seconds apart, and if a question is still waiting on you the end-of-turn one is skipped. Three settings: off, unfocused, always; always is the default. Switchable on the Plugins page.
 - **Trajectory tab without the composer**: on the Trajectory tab dsh floats the composer over the ledger; the plugin takes the whole composer seat out so the ledger runs to the bottom, and it comes back the moment you switch back to Chat.
 
 ## Install
@@ -38,16 +37,16 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 To install this release from GitHub, open **Plugins** → **Add plugin** in dsh and enter:
 
 ```
-github:Alm-Allen/dsh-chat-ux#v0.4.8
+github:Alm-Allen/dsh-chat-ux#v0.4.9
 ```
 
 Or install it in the `web` profile from the command line:
 
 ```sh
-dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.4.8
+dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.4.9
 ```
 
-The repository includes the build output. Omitting `#v0.4.8` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version; npm releases and GitHub tags are published separately and may differ.
+The repository includes the build output. Omitting `#v0.4.9` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version; npm releases and GitHub tags are published separately and may differ.
 
 If the change does not appear, restart dsh and reload the page. The switch on the Plugins page disables the plugin. To uninstall it from the `web` profile, run:
 
@@ -69,7 +68,6 @@ Every switch lives on the plugin's own row on the **Plugins** page:
 | Context pie | on | When off, dsh's own ring comes back. |
 | Composer glass | on | When off, the composer, the send button and the add button all go back to dsh's own look, and nothing behind it is blurred. |
 | Live change counts | on | Show `+n -m` as arguments stream into direct `write`, `edit`, and `apply_patch` calls. Turn this off to hide the live estimates. File paths, input size, and final counts stay visible. |
-| Window notifications | always | Three steps: off / unfocused / always. One control covers both channels — waiting on you, and a turn that just ended (error and interruption included). |
 
 "Work details" is not on the plugin card: it lives in dsh's own Settings → **General**, and the plugin only fills in Standard while you have not chosen a mode yourself.
 
