@@ -18,11 +18,11 @@ export const DEFAULT_CARET_MOTION: CaretMotionMode = "typing"
 // 读数只在每次模型结算时才变，一天也滚不了几次
 export const DEFAULT_HIT_REEL = true
 
-// 关掉时这一处整块不装，看到的是 dsh 原来那圈环
-export const DEFAULT_CONTEXT_PIE = true
+// 上下文占用的显示样式：原版环加颜色渐变，或按占用量取色的实心饼图
+export type ContextMeterStyle = "gradient" | "pie"
 
-// 关掉时前端不往 body 上挂属性，那一整张规则表一条都不命中
-export const DEFAULT_COMPOSER_GLASS = true
+// 默认原版环加颜色渐变
+export const DEFAULT_CONTEXT_METER_STYLE: ContextMeterStyle = "gradient"
 
 // 只对直接调用的 write、edit 与 apply_patch 有意义：run_code 里派发的子调用没有准备态
 export const DEFAULT_LIVE_DIFF = true
@@ -42,10 +42,8 @@ export interface ChatUxSection {
     caretMotion?: CaretMotionMode
     // 命中率读数变化时，变了的那一位是否原地滚到新值
     hitReel?: boolean
-    // 上下文占用那圈环是否换成实心饼，关掉时这一处整块不装
-    contextPie?: boolean
-    // 输入框是否半透明并模糊背后，关掉时那一整张规则表一条都不命中
-    composerGlass?: boolean
+    // 上下文占用的显示样式
+    contextMeterStyle?: ContextMeterStyle
     // 文件变更行的 +n -m 是否在准备态就显示，并跟着流式内容增长
     liveDiff?: boolean
     // 保留旧字段，主会话和过程组共用输出跟随开关

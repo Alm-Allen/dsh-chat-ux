@@ -47,8 +47,6 @@ exports.inject = void 0;
 exports.apply = apply;
 const caret_motion_1 = require("./chat/caret/caret-motion");
 const cache_hit_pill_1 = require("./chat/cache-hit/cache-hit-pill");
-const composer_glass_1 = require("./chat/composer-glass/composer-glass");
-const composer_glass_styles_1 = require("./chat/composer-glass/composer-glass-styles");
 const context_meter_pie_1 = require("./chat/context-meter/context-meter-pie");
 const context_pressure_probe_1 = require("./chat/context-meter/context-pressure-probe");
 const file_mutation_row_1 = require("./chat/file-mutation/file-mutation-row");
@@ -103,8 +101,7 @@ function apply(ctx) {
     const settings = {
         autoFold: settings_scope_1.DEFAULT_AUTO_FOLD,
         caret: settings_scope_1.DEFAULT_CARET_MOTION,
-        pie: settings_scope_1.DEFAULT_CONTEXT_PIE,
-        glass: settings_scope_1.DEFAULT_COMPOSER_GLASS,
+        contextMeterStyle: settings_scope_1.DEFAULT_CONTEXT_METER_STYLE,
         liveDiff: settings_scope_1.DEFAULT_LIVE_DIFF,
         followOn: settings_scope_1.DEFAULT_FOLLOW_ON_APPEAR,
         sendFlight: settings_scope_1.DEFAULT_SEND_FLIGHT,
@@ -113,18 +110,16 @@ function apply(ctx) {
     // （卡片上保存完不必刷新页面），插件卸下时也要把写过的东西撤干净。所以订阅由这里拿着，syncSettings 是唯一的入口
     const caret = (0, caret_motion_1.installCaretMotion)(() => settings.caret);
     // 上下文占用那个圆也归这一处：dsh 画的是环、也没有档位色。它不是座位（InputBar 直接渲染的那一个），
-    // 接不过来，所以从 DOM 上认它，只写读数与档位，形状与颜色由样式表接。
-    // 开关关掉时整块卸下：写过的属性、内联样式与数字滚动一起撤干净，读者看到的是 dsh 原来那圈环
-    let pieDispose = null;
-    const syncPie = () => {
-        if (!settings.pie) {
-            pieDispose?.();
-            pieDispose = null;
+    // 接不过来，所以从 DOM 上认它。原版环加颜色渐变与实心饼图各有一套安装，切换样式时先卸旧的再装新的。
+    let contextMeterDispose = null;
+    let mountedContextMeterStyle = null;
+    const syncContextMeter = () => {
+        const nextStyle = settings.contextMeterStyle;
+        if (contextMeterDispose !== null && mountedContextMeterStyle === nextStyle)
             return;
-        }
-        if (pieDispose !== null)
-            return;
-        pieDispose = (0, context_meter_pie_1.installContextMeterPie)();
+        contextMeterDispose?.();
+        contextMeterDispose = nextStyle === "pie" ? (0, context_meter_pie_1.installContextMeterPie)() : (0, context_meter_pie_1.installContextMeterGradient)();
+        mountedContextMeterStyle = nextStyle;
     };
     // 自动开合是装了才有的三块（思考行、过程组、程序行）：开关关掉时三块都卸下，页面上一次都不动手。
     // 设置一改就得重新落，所以那一次的卸载函数由这里拿着，syncSettings 是唯一的入口
@@ -153,21 +148,6 @@ function apply(ctx) {
             program.dispose();
         };
     };
-    // 输入框玻璃：属性在，样式表里那一整块才命中，量卡片位置的那个观察者也只有这时候才装。
-    // 关掉时两样一起撤，观察者不跑，属性也摘掉
-    let glassDispose = null;
-    const syncGlass = () => {
-        if (!settings.glass) {
-            glassDispose?.();
-            glassDispose = null;
-            document.body.removeAttribute(composer_glass_styles_1.GLASS_ATTRIBUTE);
-            return;
-        }
-        document.body.setAttribute(composer_glass_styles_1.GLASS_ATTRIBUTE, "");
-        if (glassDispose !== null)
-            return;
-        glassDispose = (0, composer_glass_1.installComposerGlass)();
-    };
     let followHandle = null;
     const syncFollow = () => {
         if (!settings.followOn) {
@@ -183,14 +163,12 @@ function apply(ctx) {
         const value = scope.getSnapshot().value;
         settings.autoFold = value?.autoFold ?? settings_scope_1.DEFAULT_AUTO_FOLD;
         settings.caret = value?.caretMotion ?? settings_scope_1.DEFAULT_CARET_MOTION;
-        settings.pie = value?.contextPie ?? settings_scope_1.DEFAULT_CONTEXT_PIE;
-        settings.glass = value?.composerGlass ?? settings_scope_1.DEFAULT_COMPOSER_GLASS;
+        settings.contextMeterStyle = value?.contextMeterStyle ?? settings_scope_1.DEFAULT_CONTEXT_METER_STYLE;
         settings.liveDiff = value?.liveDiff ?? settings_scope_1.DEFAULT_LIVE_DIFF;
         settings.followOn = value?.followOnAppear ?? settings_scope_1.DEFAULT_FOLLOW_ON_APPEAR;
         settings.sendFlight = value?.sendFlight ?? settings_scope_1.DEFAULT_SEND_FLIGHT;
-        syncGlass();
         caret.resync();
-        syncPie();
+        syncContextMeter();
         syncAutoFold();
         syncFollow();
     };
@@ -199,14 +177,6 @@ function apply(ctx) {
         syncSettings();
     }), "dsh-chat-ux: settings mirror");
     ctx.effect(() => caret.dispose, "dsh-chat-ux: caret motion");
-    ctx.effect(() => {
-        syncGlass();
-        return () => {
-            glassDispose?.();
-            glassDispose = null;
-            document.body.removeAttribute(composer_glass_styles_1.GLASS_ATTRIBUTE);
-        };
-    }, "dsh-chat-ux: composer glass");
     // dsh 自己按客户端给「工作步骤展示」的默认值：桌面端「标准」、网页端「详细」。这个插件的过程组行为
     // 是照着「标准」与「简洁」两档做的，所以网页端在读者没自己选过时补一次「标准」；读者选过之后一次都不再动手
     ctx.effect(() => (0, transcript_default_1.applyTranscriptViewDefault)(services.configForms), "dsh-chat-ux: work details default");
@@ -248,18 +218,18 @@ function apply(ctx) {
     // 与 order、更低的 priority 接管它（内置是默认的 0），换成恒取一位小数、按四档取色的那一枚；
     // 档位读的是 dsh 自己那份 ui-chat 表单，读者的「简洁」与「详细」照旧生效
     (0, cache_hit_pill_1.installCacheHitPill)(services.slots, services.configForms);
-    // 上下文占用饼按 token 绝对量着色，但 dsh 只把百分比放在 DOM 里；补一个不显示的会话座位读 contextPressure
+    // 上下文占用按 token 绝对量着色，但 dsh 只把百分比放在 DOM 里；补一个不显示的会话座位读 contextPressure
     (0, context_pressure_probe_1.installContextPressureProbe)(services.slots);
     (0, timeline_section_1.installTimelineSection)(services.slots, services.configForms, () => services.reflect.get("locale"));
     (0, report_section_1.installReportSection)(services.slots, () => services.reflect.get("sidebarRight"), () => services.reflect.get("locale")?.getSnapshot().active ?? navigator.language);
     (0, team_toggle_1.installTeamToggle)(services.slots);
     ctx.effect(() => {
-        syncPie();
+        syncContextMeter();
         return () => {
-            pieDispose?.();
-            pieDispose = null;
+            contextMeterDispose?.();
+            contextMeterDispose = null;
         };
-    }, "dsh-chat-ux: context meter pie");
+    }, "dsh-chat-ux: context meter");
     // 插件管理页把 plugins.bundle.config 声明成它自己 main 注册的子项，所以那一页在的时候这个座位就在。
     // inject 会等那个声明而不是抛错，这也正是注册写在回调里、而不是写在 apply 执行时的原因
     services.slots.inject("plugins.bundle.config", () => services.slots.register({
@@ -1114,19 +1084,19 @@ function CacheHitPill({ useProjection, t }) {
     const hit = hitReading(tokenUsage.cacheReadTokens, billedInput);
     const icon = (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconDatabaseOutlineRegular, {});
     const hitLabel = t("message.turnUsage.cacheHit");
-    // 「缓存命中」这几个字与后面那串读数是一组，色阶就挂在这一组上，名字与读数因此同色
-    // 数字滚动那一截自己不带颜色，从这一组继承
-    const reading = hit === null ? null : ((0, jsx_runtime_1.jsxs)("span", { className: cache_hit_styles_1.CACHE_HIT_READING_CLASS, [ramp_1.RAMP_SPAN_ATTRIBUTE]: hit.tone.span, style: { [ramp_1.RAMP_POSITION_VAR]: hit.tone.mix }, children: [hitLabel, " ", (0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: hit.text, rolling: rolling, spoken: true })] }));
+    // 色阶只挂在数字和百分号上，「缓存命中」保留胶囊自己的文字色
+    // 数字滚动那一截自己不带颜色，从这一层继承
+    const reading = hit === null ? null : ((0, jsx_runtime_1.jsx)("span", { className: cache_hit_styles_1.CACHE_HIT_READING_CLASS, [ramp_1.RAMP_SPAN_ATTRIBUTE]: hit.tone.span, style: { [ramp_1.RAMP_POSITION_VAR]: hit.tone.mix }, children: (0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: hit.text, rolling: rolling, spoken: true }) }));
     if (usageMode === "compact") {
         if (reading === null)
             return null;
-        return ((0, jsx_runtime_1.jsx)("span", { className: cache_hit_styles_1.CACHE_HIT_ANCHOR_CLASS, "data-composer-stat": USAGE_STAT_ID, children: (0, jsx_runtime_1.jsxs)("span", { className: cache_hit_styles_1.CACHE_HIT_PILL_CLASS, children: [icon, (0, jsx_runtime_1.jsx)("span", { className: cache_hit_styles_1.CACHE_HIT_LABEL_CLASS, children: reading })] }) }));
+        return ((0, jsx_runtime_1.jsx)("span", { className: cache_hit_styles_1.CACHE_HIT_ANCHOR_CLASS, "data-composer-stat": USAGE_STAT_ID, children: (0, jsx_runtime_1.jsxs)("span", { className: cache_hit_styles_1.CACHE_HIT_PILL_CLASS, children: [icon, (0, jsx_runtime_1.jsxs)("span", { className: cache_hit_styles_1.CACHE_HIT_LABEL_CLASS, children: [hitLabel, " ", reading] })] }) }));
     }
     const total = billedInput + tokenUsage.outputTokens;
     const totalText = t("message.turnUsage.count", { count: formatTokens(total, t) });
     const title = t("stats.dialog.usageTitle");
     const summary = hit === null ? totalText : totalText + " · " + hitLabel + " " + hit.text;
-    return ((0, jsx_runtime_1.jsxs)("span", { ref: rootRef, className: cache_hit_styles_1.CACHE_HIT_ANCHOR_CLASS, "data-composer-stat": USAGE_STAT_ID, style: { anchorName }, children: [(0, jsx_runtime_1.jsxs)("button", { type: "button", className: cache_hit_styles_1.CACHE_HIT_PILL_CLASS, "aria-haspopup": "dialog", "aria-expanded": open, "aria-label": summary, onClick: () => setOpen(!open), children: [icon, (0, jsx_runtime_1.jsxs)("span", { className: cache_hit_styles_1.CACHE_HIT_LABEL_CLASS, children: [totalText, reading !== null && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("span", { className: cache_hit_styles_1.CACHE_HIT_SEP_CLASS, "aria-hidden": true, children: "\u00B7" }), reading] }))] })] }), open && (0, react_dom_1.createPortal)((0, jsx_runtime_1.jsxs)("div", { ref: panelRef, className: cache_hit_styles_1.CACHE_HIT_PANEL_CLASS, role: "dialog", "aria-label": title, style: { positionAnchor: anchorName }, children: [(0, jsx_runtime_1.jsxs)("div", { className: cache_hit_styles_1.CACHE_HIT_TITLE_CLASS, children: [(0, jsx_runtime_1.jsxs)("span", { className: cache_hit_styles_1.CACHE_HIT_TITLE_LABEL_CLASS, children: [icon, title] }), (0, jsx_runtime_1.jsx)("span", { className: cache_hit_styles_1.CACHE_HIT_TITLE_VALUE_CLASS, children: exactCount(total, t) })] }), (0, jsx_runtime_1.jsx)("div", { className: cache_hit_styles_1.CACHE_HIT_RULE_CLASS, "aria-hidden": true }), (0, jsx_runtime_1.jsxs)("dl", { className: cache_hit_styles_1.CACHE_HIT_DETAILS_CLASS, children: [hit !== null && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("dt", { children: hitLabel }), (0, jsx_runtime_1.jsx)("dd", { children: hit.text })] })), (0, jsx_runtime_1.jsx)("dt", { children: t("message.turnUsage.input") }), (0, jsx_runtime_1.jsx)("dd", { children: exactCount(tokenUsage.uncachedInputTokens, t) }), (0, jsx_runtime_1.jsx)("dt", { children: t("message.turnUsage.cacheRead") }), (0, jsx_runtime_1.jsx)("dd", { children: exactCount(tokenUsage.cacheReadTokens, t) }), tokenUsage.cacheWriteTokens !== 0 && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("dt", { children: t("message.turnUsage.cacheWrite") }), (0, jsx_runtime_1.jsx)("dd", { children: exactCount(tokenUsage.cacheWriteTokens, t) })] })), (0, jsx_runtime_1.jsx)("dt", { children: t("message.turnUsage.output") }), (0, jsx_runtime_1.jsx)("dd", { children: exactCount(tokenUsage.outputTokens, t) })] })] }), document.body)] }));
+    return ((0, jsx_runtime_1.jsxs)("span", { ref: rootRef, className: cache_hit_styles_1.CACHE_HIT_ANCHOR_CLASS, "data-composer-stat": USAGE_STAT_ID, style: { anchorName }, children: [(0, jsx_runtime_1.jsxs)("button", { type: "button", className: cache_hit_styles_1.CACHE_HIT_PILL_CLASS, "aria-haspopup": "dialog", "aria-expanded": open, "aria-label": summary, onClick: () => setOpen(!open), children: [icon, (0, jsx_runtime_1.jsxs)("span", { className: cache_hit_styles_1.CACHE_HIT_LABEL_CLASS, children: [totalText, reading !== null && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("span", { className: cache_hit_styles_1.CACHE_HIT_SEP_CLASS, "aria-hidden": true, children: "\u00B7" }), hitLabel, " ", reading] }))] })] }), open && (0, react_dom_1.createPortal)((0, jsx_runtime_1.jsxs)("div", { ref: panelRef, className: cache_hit_styles_1.CACHE_HIT_PANEL_CLASS, role: "dialog", "aria-label": title, style: { positionAnchor: anchorName }, children: [(0, jsx_runtime_1.jsxs)("div", { className: cache_hit_styles_1.CACHE_HIT_TITLE_CLASS, children: [(0, jsx_runtime_1.jsxs)("span", { className: cache_hit_styles_1.CACHE_HIT_TITLE_LABEL_CLASS, children: [icon, title] }), (0, jsx_runtime_1.jsx)("span", { className: cache_hit_styles_1.CACHE_HIT_TITLE_VALUE_CLASS, children: exactCount(total, t) })] }), (0, jsx_runtime_1.jsx)("div", { className: cache_hit_styles_1.CACHE_HIT_RULE_CLASS, "aria-hidden": true }), (0, jsx_runtime_1.jsxs)("dl", { className: cache_hit_styles_1.CACHE_HIT_DETAILS_CLASS, children: [hit !== null && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("dt", { children: hitLabel }), (0, jsx_runtime_1.jsx)("dd", { children: hit.text })] })), (0, jsx_runtime_1.jsx)("dt", { children: t("message.turnUsage.input") }), (0, jsx_runtime_1.jsx)("dd", { children: exactCount(tokenUsage.uncachedInputTokens, t) }), (0, jsx_runtime_1.jsx)("dt", { children: t("message.turnUsage.cacheRead") }), (0, jsx_runtime_1.jsx)("dd", { children: exactCount(tokenUsage.cacheReadTokens, t) }), tokenUsage.cacheWriteTokens !== 0 && ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)("dt", { children: t("message.turnUsage.cacheWrite") }), (0, jsx_runtime_1.jsx)("dd", { children: exactCount(tokenUsage.cacheWriteTokens, t) })] })), (0, jsx_runtime_1.jsx)("dt", { children: t("message.turnUsage.output") }), (0, jsx_runtime_1.jsx)("dd", { children: exactCount(tokenUsage.outputTokens, t) })] })] }), document.body)] }));
 }
 // 命中率读数：恒一位小数，同时给出色阶位置；没有计过价的输入时是 null
 function hitReading(cacheReadTokens, billedInputTokens) {
@@ -1230,7 +1200,7 @@ const hitReelMirror = createSettingMirror(settings_scope_1.DEFAULT_HIT_REEL, sec
     __registry["settings/settings-scope.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DEFAULT_SEND_FLIGHT = exports.DEFAULT_FOLLOW_ON_APPEAR = exports.DEFAULT_LIVE_DIFF = exports.DEFAULT_COMPOSER_GLASS = exports.DEFAULT_CONTEXT_PIE = exports.DEFAULT_HIT_REEL = exports.DEFAULT_CARET_MOTION = exports.DEFAULT_AUTO_FOLD = void 0;
+exports.DEFAULT_SEND_FLIGHT = exports.DEFAULT_FOLLOW_ON_APPEAR = exports.DEFAULT_LIVE_DIFF = exports.DEFAULT_CONTEXT_METER_STYLE = exports.DEFAULT_HIT_REEL = exports.DEFAULT_CARET_MOTION = exports.DEFAULT_AUTO_FOLD = void 0;
 // 下面每个默认值在 host 侧 src/index.ts 里都有一份，改一处就要改另一处
 // 思考行、过程组与程序行自己开合，这是本插件的主要效果
 exports.DEFAULT_AUTO_FOLD = true;
@@ -1238,10 +1208,8 @@ exports.DEFAULT_AUTO_FOLD = true;
 exports.DEFAULT_CARET_MOTION = "typing";
 // 读数只在每次模型结算时才变，一天也滚不了几次
 exports.DEFAULT_HIT_REEL = true;
-// 关掉时这一处整块不装，看到的是 dsh 原来那圈环
-exports.DEFAULT_CONTEXT_PIE = true;
-// 关掉时前端不往 body 上挂属性，那一整张规则表一条都不命中
-exports.DEFAULT_COMPOSER_GLASS = true;
+// 默认原版环加颜色渐变
+exports.DEFAULT_CONTEXT_METER_STYLE = "gradient";
 // 只对直接调用的 write、edit 与 apply_patch 有意义：run_code 里派发的子调用没有准备态
 exports.DEFAULT_LIVE_DIFF = true;
 // dsh 自己的跟随在结构时刻会掉队，实测一次 run_code 执行里落后到一百四十像素上下，正好把新出现的行推出视野
@@ -1259,7 +1227,7 @@ exports.CACHE_HIT_CSS = exports.CACHE_HIT_DETAILS_CLASS = exports.CACHE_HIT_RULE
  *
  * 这一处遮蔽了 dsh 在 conversation.composer.dock 上 id 为 usage 的那个座位，内置的胶囊皮肤与弹窗皮肤
  * 都带构建期 hash、既拿不到也不能当接口，所以在这里重写一份：尺寸、令牌与节奏逐条对齐，只有命中率那一处
- * 是新的（90% 到 99% 的色阶，涂在「缓存命中 + 读数」那一组上，名字与读数同色）
+ * 是新的（90% 到 99% 的色阶，只涂在数字与百分号上）
  *
  * 数字滚动的类名与规则在 ../reel/reel-styles，两处共用；色阶的段标记与位置也不在这里，在 ../ramp
  */
@@ -1271,9 +1239,9 @@ exports.CACHE_HIT_PILL_CLASS = "dsh-chat-ux-hit-pill";
 // 胶囊里的文本容器
 exports.CACHE_HIT_LABEL_CLASS = "dsh-chat-ux-hit-label";
 /**
- * 「缓存命中」这几个字与紧随其后的那串读数：命中率色阶挂在这一组上，所以那个名字与读数同色
+ * 紧随「缓存命中」之后的那串数字读数：命中率色阶只挂在这一组上
  *
- * 详细档里 token 总量与中间那个分隔点不在这一组里，它们留在胶囊自己的文字色上
+ * 「缓存命中」、详细档里的 token 总量与中间那个分隔点都不在这一组里，留在胶囊自己的文字色上
  */
 exports.CACHE_HIT_READING_CLASS = "dsh-chat-ux-hit-reading";
 // token 总量与命中率之间的那个点
@@ -1353,8 +1321,8 @@ button.${exports.CACHE_HIT_PILL_CLASS}[aria-expanded='true'] {
   margin: 0 6px;
 }
 
-/* 色阶挂在「缓存命中 + 读数」这一组上：那几个字与读数同色。同一行里的 token 总量与那个分隔点不在
-   这一组里，仍留在胶囊自己的三级文字色上；这一组自带颜色，所以胶囊 hover 时它不跟着变
+/* 色阶只挂在数字读数和百分号上：「缓存命中」几个字、同一行里的 token 总量与那个分隔点都不在
+   这一组里，仍留在胶囊自己的文字色上；数字这一组自带颜色，所以胶囊 hover 时它不跟着变
 
    颜色分两步走：下面这几条段规则把这一组的两个端点挂在 --dsh-chat-ux-hit-from/to 上（端点只是引用
    那组共用的色调，主题不同解析出来的就不同），这一侧只写一个段内位置。敢套两层 var()，是因为读这些
@@ -1566,7 +1534,7 @@ button.${exports.CACHE_HIT_PILL_CLASS}[aria-expanded='true'] {
  * 色值不在这里，留在各自的样式表里（命中率那六个色标、上下文占用那六个色标），这一侧只算落在哪一段、
  * 段内位置多少，锚点之间的插值交给 CSS 的 color-mix(in oklch, …)。
  * 两处共用它，是因为要的是同一件事：在一个区间里连续取色，两头各自恒定；命中率到 99.0 就绿，
- * 上下文占用按 token 绝对量到 400K 就红
+ * 上下文占用按 token 绝对量到 45K 就红
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RAMP_TONE_CSS = exports.RAMP_SPAN_HIGH = exports.RAMP_SPAN_LOW = exports.RAMP_POSITION_VAR = exports.RAMP_SPAN_ATTRIBUTE = void 0;
@@ -1847,374 +1815,27 @@ exports.REEL_CSS = `
 `;
     };
 
-    __registry["chat/composer-glass/composer-glass.js"] = function (module, exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.installComposerGlass = installComposerGlass;
-/**
- * 输入框玻璃的几何：把卡片相对座位的上下边写进座位上的两个自定义属性，外加认下卡片里那几枚圆形按钮。
- *
- * 玻璃只盖输入卡片那个矩形，铺底的座位必须在卡片处让开一块洞，而 CSS 挖不出「位置由某个子元素决定」的洞，
- * 所以这一处去量它。只在读者打开这个开关时安装（见 index.tsx 的 syncGlass），要量的只有两个盒子：
- * 座位与卡片各挂一个 ResizeObserver，另有一个 MutationObserver 认座位出现与消失（切会话时整棵子树会重建）
- */
-const scheduler_1 = require("../motion/scheduler");
-const composer_glass_styles_1 = require("./composer-glass-styles");
-// 座位与卡片的选择器，两个都是 dsh 自己的语义属性
-const SEAT_SELECTOR = "[data-composer-seat]";
-const CARD_SELECTOR = "[data-composer-card]";
-// 左下角那枚加号的判据：dsh 只在这一枚按钮上声明 aria-haspopup="listbox"，卡片里另外几枚各自开的是别的
-// 口子——模型选择、权限预设与加号旁边那些都是 menu，统计胶囊是 dialog（2026-10 核对过桌面版 app.asar）
-// 它同时带 aria-expanded，但那个属性别人也有，不能当判据
-const ADD_SELECTOR = `button[aria-haspopup="listbox"]`;
-// 装上这一处，返回卸下观察者与清掉写过属性的把手
-function installComposerGlass() {
-    const observedSeatSet = new Set();
-    const motionScope = scheduler_1.motion.createScope("glass", "layout");
-    let disposed = false;
-    // 量一次座位：卡片在就写两条边并认一次那几枚按钮，不在就清掉（缺口回退成零高，也就是整块底）
-    const measureSeat = (seat) => {
-        const card = seat.querySelector(CARD_SELECTOR);
-        if (card === null) {
-            seat.style.removeProperty(composer_glass_styles_1.GLASS_TOP_VARIABLE);
-            seat.style.removeProperty(composer_glass_styles_1.GLASS_BOTTOM_VARIABLE);
-            return;
-        }
-        markPrimaryButton(card);
-        // 左下角那枚加号：认不出就什么都不做，它回到 dsh 原来的样子，不报错、也不牵连玻璃与主按钮
-        const addButton = card.querySelector(ADD_SELECTOR);
-        for (const markedAdd of card.querySelectorAll(`[${composer_glass_styles_1.GLASS_ADD_ATTRIBUTE}]`)) {
-            if (markedAdd !== addButton)
-                markedAdd.removeAttribute(composer_glass_styles_1.GLASS_ADD_ATTRIBUTE);
-        }
-        if (addButton !== null && !addButton.hasAttribute(composer_glass_styles_1.GLASS_ADD_ATTRIBUTE))
-            addButton.setAttribute(composer_glass_styles_1.GLASS_ADD_ATTRIBUTE, "");
-        const seatBox = seat.getBoundingClientRect();
-        const cardBox = card.getBoundingClientRect();
-        // 值没变就不写：写一次就是一次样式失效，而折叠、流式这些时刻一帧里会量好几次
-        const gapTop = `${Math.round(cardBox.top - seatBox.top)}px`;
-        const gapBottom = `${Math.round(cardBox.bottom - seatBox.top)}px`;
-        if (seat.style.getPropertyValue(composer_glass_styles_1.GLASS_TOP_VARIABLE) !== gapTop)
-            seat.style.setProperty(composer_glass_styles_1.GLASS_TOP_VARIABLE, gapTop);
-        if (seat.style.getPropertyValue(composer_glass_styles_1.GLASS_BOTTOM_VARIABLE) !== gapBottom)
-            seat.style.setProperty(composer_glass_styles_1.GLASS_BOTTOM_VARIABLE, gapBottom);
-    };
-    const resizeObserver = new ResizeObserver((entries) => {
-        for (const entry of entries)
-            measureSeat(entry.target);
-    });
-    // 对账：新座位挂上观察者，消失的座位摘掉，两边都各量一次
-    const reconcileSeats = () => {
-        if (disposed)
-            return;
-        for (const seat of document.querySelectorAll(SEAT_SELECTOR)) {
-            if (!observedSeatSet.has(seat)) {
-                observedSeatSet.add(seat);
-                resizeObserver.observe(seat);
-            }
-            // 只观察座位，不观察卡片：卡片在座位里是正常流，卡片长高座位就长高，那条多出来的观察记录
-            // 换不来新信息。卡片换节点由下面那次 measureSeat 重新认一次
-            measureSeat(seat);
-        }
-        for (const seat of observedSeatSet) {
-            if (seat.isConnected)
-                continue;
-            resizeObserver.unobserve(seat);
-            observedSeatSet.delete(seat);
-        }
-    };
-    // 对账排到下一帧、一帧最多一次：这一处在折叠与流式这些 DOM 高频变动的时刻被叫醒，别让它一帧里查好几遍文档
-    const mutationObserver = new MutationObserver((records) => {
-        for (const record of records) {
-            if (![...record.addedNodes, ...record.removedNodes].some(touchesGlass))
-                continue;
-            motionScope.schedule(reconcileSeats);
-            return;
-        }
-    });
-    reconcileSeats();
-    mutationObserver.observe(document.body, { childList: true, subtree: true });
-    return () => {
-        disposed = true;
-        motionScope.dispose();
-        mutationObserver.disconnect();
-        resizeObserver.disconnect();
-        for (const seat of observedSeatSet) {
-            seat.style.removeProperty(composer_glass_styles_1.GLASS_TOP_VARIABLE);
-            seat.style.removeProperty(composer_glass_styles_1.GLASS_BOTTOM_VARIABLE);
-        }
-        observedSeatSet.clear();
-        for (const glassAttribute of [composer_glass_styles_1.GLASS_PRIMARY_ATTRIBUTE, composer_glass_styles_1.GLASS_STOP_ATTRIBUTE, composer_glass_styles_1.GLASS_ADD_ATTRIBUTE]) {
-            for (const markedButton of document.querySelectorAll(`[${glassAttribute}]`))
-                markedButton.removeAttribute(glassAttribute);
-        }
-    };
-}
-// 认一次卡片里那两枚圆形按钮，把属性打在它们身上：右下角的主操作按钮（发送或停止），以及它旁边可能在的那枚
-// 独立停止圆。主按钮的判据只有一条——卡片里最后一个 button，dsh 把它排在工具栏最右，加号、模式、附件那些
-// 都在它前面；它既不带语义属性、class 名又带构建期 hash，只能由这里认出来、自己打一个
-// 这一处跑在 measureSeat 里，不新增触发源：卡片里流式与打字引起的高频变动不会因为它再被叫醒
-function markPrimaryButton(card) {
-    const buttonList = card.querySelectorAll("button");
-    const primaryButton = buttonList.item(buttonList.length - 1);
-    const stopButton = findIndependentStop(buttonList, primaryButton);
-    for (const button of buttonList) {
-        applyGlassMark(button, composer_glass_styles_1.GLASS_PRIMARY_ATTRIBUTE, button === primaryButton);
-        applyGlassMark(button, composer_glass_styles_1.GLASS_STOP_ATTRIBUTE, button === stopButton);
-    }
-}
-// 独立停止圆：紧邻主按钮、且 class 与主按钮逐字相同的那一枚。dsh 只在可继续的子智能体在跑时渲染它
-// （InputBar 的 interruptible），主按钮那时仍是发送或排队，停止被单独摆成一枚放在它前面，两枚共用同一个 class
-// 两条缺一不可：只按位置会把 activity、模型选择那些认进来，只按 class 会认到更远处碰巧同名的东西
-function findIndependentStop(buttonList, primaryButton) {
-    if (primaryButton === null || primaryButton.className === "")
-        return null;
-    const siblingButton = buttonList.item(buttonList.length - 2);
-    if (siblingButton === null || siblingButton === primaryButton)
-        return null;
-    if (siblingButton.className !== primaryButton.className)
-        return null;
-    return siblingButton;
-}
-// 按需给一枚按钮补上或摘掉这个属性；属性已经在、又该在时不动它，少一次属性写入
-function applyGlassMark(button, attribute, shouldMark) {
-    if (button.hasAttribute(attribute) === shouldMark)
-        return;
-    if (shouldMark)
-        button.setAttribute(attribute, "");
-    else
-        button.removeAttribute(attribute);
-}
-// 这一次变动有没有碰到座位或卡片：流式输出每批都会送来一堆新节点，先过这一道筛，绝大多数批次直接跳过
-function touchesGlass(changedNode) {
-    if (!(changedNode instanceof Element))
-        return false;
-    if (changedNode.matches(SEAT_SELECTOR) || changedNode.matches(CARD_SELECTOR))
-        return true;
-    return changedNode.querySelector(`:is(${SEAT_SELECTOR}, ${CARD_SELECTOR})`) !== null;
-}
-    };
-
-    __registry["chat/composer-glass/composer-glass-styles.js"] = function (module, exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.COMPOSER_GLASS_CSS = exports.GLASS_STOP_ATTRIBUTE = exports.GLASS_ADD_ATTRIBUTE = exports.GLASS_PRIMARY_ATTRIBUTE = exports.GLASS_BOTTOM_VARIABLE = exports.GLASS_TOP_VARIABLE = exports.GLASS_ATTRIBUTE = void 0;
-/**
- * 输入框毛玻璃：只把输入卡片那个矩形变成一块半透明、背后模糊的玻璃，卡片下面那排统计、上面那几张卡都不动。
- *
- * 玻璃长在卡片的 ::before 上，不长在卡片自己身上：卡片是斜杠命令、@ 提及的候选菜单与模型选择这些浮层的
- * 祖先，卡片自己一带 backdrop-filter 就成了它们的祖先 backdrop root，菜单的模糊采样被掐断、整块透掉。
- * 每一组规则都拿 body 上的开关属性当前缀，关掉时整块表一条都不命中，真的回到 dsh 原来的输入框
- */
-// 玻璃生效的开关属性，由 index.tsx 按设置写上或摘掉；表里每一组规则都拿它当前缀，开关不必重新生成样式表
-exports.GLASS_ATTRIBUTE = "data-chat-ux-composer-glass";
-// 缺口的上边（卡片顶相对座位顶，单位 px），由 composer-glass.ts 写在座位上；缺席时座位那两层背景回退成整块底
-exports.GLASS_TOP_VARIABLE = "--dsh-chat-ux-glass-top";
-// 缺口的下边（卡片底相对座位顶，单位 px），同样由 composer-glass.ts 写
-exports.GLASS_BOTTOM_VARIABLE = "--dsh-chat-ux-glass-bottom";
-// 右下角那枚主操作按钮（发送或停止）身上的属性，由 composer-glass.ts 打
-exports.GLASS_PRIMARY_ATTRIBUTE = "data-chat-ux-glass-primary";
-// 左下角那枚加号（添加文件或调指令）身上的属性，同样由 composer-glass.ts 打
-exports.GLASS_ADD_ATTRIBUTE = "data-chat-ux-glass-add";
-// 独立停止圆：可继续的子智能体在跑时 dsh 另摆一枚（那时主按钮仍是发送或排队），它与主按钮同一个 class、
-// 紧排在它前面，所以两枚共用下面同一套材质
-exports.GLASS_STOP_ATTRIBUTE = "data-chat-ux-glass-stop";
-// 输入框毛玻璃的全部 CSS
-exports.COMPOSER_GLASS_CSS = `/* dsh-chat-ux —— 输入框毛玻璃 */
-/* 整块表处处 !important：同页的 dsh-claude-style 皮肤也管输入区外观（它把卡片改成透明、改由座位铺
-   bg-base 实底），那几条选择器的特异度高得多；本插件只认语义属性、不认别的插件挂在 body 上的属性，
-   压过它的手段只剩 !important。它那条 border: none !important 不在这份表的目标里 */
-body[${exports.GLASS_ATTRIBUTE}] {
-  /* 底让出多少。这是叠在几层之上的那一层的不透明度：伪元素面上还有两片角光，合成之后更高，
-     0.92 的底加一片 26% 的角光约 0.94，背后只剩 6%，读者当场报「好像直接没有毛玻璃效果」；
-     70% 配 blur(22px) 才是既看得到背后那片模糊、又读不到内容 */
-  --dsh-chat-ux-glass-alpha: 70%;
-  /* 浅色下卡片那块底。这里必须主动压一点灰：浅色里 --dsw-specific-input-major 与画布 --dsw-alias-bg-base
-   是同一个令牌（都是 neutral-bluish-00），dsh 原本靠发丝描边加柔光分界，玻璃把底让到七成之后，中间那段
-   （四停渐变里完全透明的那截）只剩画布色叠画布色，读者报「中间太白、和背景融进去了」。压的是一层中性冷灰，
-   合成之后仍比画布暗七八级；要调浓淡就改最后那个百分比与那枚灰 */
-  --dsh-chat-ux-glass-base: color-mix(
-	in srgb,
-	color-mix(in srgb, var(--dsw-specific-input-major, #ffffff) 97%, rgb(122 155 240)) 90%,
-	rgb(172 178 192)
-  );
-}
-
-/* 深色那一档不压灰：那里的输入面色（neutral-bluish-850）本来就比画布（950）亮一档，天然分得开 */
-body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] {
-  --dsh-chat-ux-glass-base: color-mix(in srgb, var(--dsw-specific-input-major, #0e1117) 97%, rgb(122 155 240));
-}
-
-/* 没有 backdrop-filter 或 color-mix 的浏览器上，只做半透明会变成文字叠文字，比不做更糟，所以整块收在这里 */
-@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) and (color: color-mix(in srgb, white 50%, transparent)) {
-  /* 有会话内容时：座位照旧画底，在卡片那一段让开 */
-  /* 两层背景各铺一段：上段从座位顶到卡片顶，下段从卡片底到座位底，中间那段留白就是让给玻璃的缺口。
-     两个变量缺席时上段铺满整块——也就是 dsh 原来的样子，这是安全的一侧；两条边由 composer-glass.ts 量 */
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='active'] [data-composer-seat],
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='active'] [data-composer-seat] {
-	background:
-	  linear-gradient(var(--dsw-alias-bg-base), var(--dsw-alias-bg-base)) 0 0 / 100% var(--dsh-chat-ux-glass-top, 100%) no-repeat,
-	  linear-gradient(var(--dsw-alias-bg-base), var(--dsw-alias-bg-base)) 0 var(--dsh-chat-ux-glass-bottom, 100%) / 100% calc(100% - var(--dsh-chat-ux-glass-bottom, 100%)) no-repeat !important;
-  }
-
-  /* 卡片自己：交出底色，只留那三笔质感（底与模糊都在下面那个 ::before 上） */
-  /* 底色留在卡片自己身上的话，伪元素那层模糊就得先糊过它自己，等于没糊 */
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='active'] [data-composer-card],
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='active'] [data-composer-card],
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='hero'] [data-composer-card],
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='hero'] [data-composer-card] {
-	background: transparent !important;
-	/* 那三笔质感：顶边一道亮边、内侧一圈微光、底部一道内阴影。贴底时输入框背后本来就是空白（聊天内
-	   容的末尾停在输入框顶边，不会停在它后面），所以「背后透出来的模糊」这件事日常看不到，玻璃感得由
-	   卡片自己交代；dsh 原来那层 --dsw-elevation-soft（发丝描边加两片柔光）接在后面不能丢，那是
-	   「一个框」的边。inset 阴影画在透明底之上、内容之下，底交出去之后照样看得见 */
-	box-shadow:
-	  inset 0 1px 0 0 rgb(255 255 255 / 0.9),
-	  inset 0 0 0 1px rgb(255 255 255 / 0.5),
-	  inset 0 -16px 20px -18px rgb(15 17 21 / 0.045),
-	  var(--dsw-elevation-soft, none) !important;
-  }
-
-  /* 玻璃本体：卡片自己的 ::before，铺满卡片那个矩形 */
-  /* 面上只有一层 70% 的底，两端不再带色。
-     这里原来还有一层照 dsh 在 AppFrame.module.css 的 .sidebarCol 上那条四停渐变搬过来的端色
-     （浅色 0.022 / 0.018、深色 0.035 / 0.03，38%~64% 完全透明），2026-11-03 整层撤掉：
-     这么低的 alpha 叠在卡片底上总共只改变两三个色阶，8 位色深装不下这条坡，它被量化成两三条
-     宽度均匀的色带、带与带之间是硬边，读者报「输入框中间有一块方形的色块」。
-     搬到不带 backdrop-filter 的 ::after 上试过一次，色带照旧。要再把端色加回来，先得解决色深
-     这一层（抖动或换一种画法），否则同一块色带一定回来。
-     伪元素没有后代，它的 backdrop-filter 只糊自己那层，造不出祖先 backdrop root（玻璃不能长在卡片本体上的
-     原因，见模块头） */
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='active'] [data-composer-card]::before,
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='active'] [data-composer-card]::before,
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='hero'] [data-composer-card]::before,
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='hero'] [data-composer-card]::before {
-	content: '' !important;
-	position: absolute !important;
-	inset: 0 !important;
-	/* 落到卡片内容之下。卡片自己不建立层叠上下文（见模块头），所以这一层落进座位那一层，绘制在座位
-	   底色之上、卡片内容之下——正是输入框的底该在的位置 */
-	z-index: -1 !important;
-	/* 卡片可能被别的插件改过圆角，跟着它走 */
-	border-radius: inherit !important;
-	pointer-events: none !important;
-	background-image: linear-gradient(
-		color-mix(in srgb, var(--dsh-chat-ux-glass-base) var(--dsh-chat-ux-glass-alpha), transparent),
-		color-mix(in srgb, var(--dsh-chat-ux-glass-base) var(--dsh-chat-ux-glass-alpha), transparent)
-	  ) !important;
-	/* 模糊半径与底的不透明度是一对：底一实，模糊再大也看不出来 */
-	-webkit-backdrop-filter: blur(22px) saturate(130%);
-	backdrop-filter: blur(22px) saturate(130%);
-  }
-
-  /* 深色下那三笔：亮边与微光更弱、底部内阴影更重 */
-  body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] [data-phase='active'] [data-composer-card],
-  body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] [data-content-phase='active'] [data-composer-card],
-  body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] [data-phase='hero'] [data-composer-card],
-  body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] [data-content-phase='hero'] [data-composer-card] {
-	box-shadow:
-	  inset 0 1px 0 0 rgb(255 255 255 / 0.07),
-	  inset 0 0 0 1px rgb(255 255 255 / 0.04),
-	  inset 0 -16px 20px -18px rgb(0 0 0 / 0.55),
-	  var(--dsw-elevation-soft, none) !important;
-  }
-
-  /* 右下角那枚主操作按钮（发送，跑起来时是停止）：同一块玻璃上的一片蓝 */
-  /* 底还是 dsh 那个令牌（--dsw-alias-button-info-fill，浅色 500、深色 400，白图标），只让出一成多：
-     卡片那层玻璃底从小圆底下透上来，两处就接上了。三笔质感按 34px 的小圆重调，照搬卡片那三笔
-     （给 700×80 的大面写的）会糊成一团。这里不加 backdrop-filter：按钮背后就是卡片那块已经糊过的
-     玻璃，再糊一次看不出来，白多一层重采样；按钮本身也没有任何后代，加不加都不牵连别人 */
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='active'] [data-composer-card] :is([${exports.GLASS_PRIMARY_ATTRIBUTE}], [${exports.GLASS_STOP_ATTRIBUTE}]),
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='active'] [data-composer-card] :is([${exports.GLASS_PRIMARY_ATTRIBUTE}], [${exports.GLASS_STOP_ATTRIBUTE}]),
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='hero'] [data-composer-card] :is([${exports.GLASS_PRIMARY_ATTRIBUTE}], [${exports.GLASS_STOP_ATTRIBUTE}]),
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='hero'] [data-composer-card] :is([${exports.GLASS_PRIMARY_ATTRIBUTE}], [${exports.GLASS_STOP_ATTRIBUTE}]) {
-	background: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4176e6) 84%, transparent) !important;
-	box-shadow:
-	  inset 0 1px 0 0 rgb(255 255 255 / 0.55),
-	  inset 0 0 0 1px rgb(255 255 255 / 0.35),
-	  inset 0 -10px 14px -12px rgb(15 17 21 / 0.16) !important;
-  }
-
-  /* dsh 自己那条 hover 规则（.primary:hover:not(:disabled)）没有 !important，会被上面基础规则压掉，
-     所以 hover 得自己写一条；浓淡照 dsh 的 hover 令牌，也让出一成多——比静止那档更实一点，指上去才看
-     得出是「亮了一点」而不是「换了个色」 */
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='active'] [data-composer-card] :is([${exports.GLASS_PRIMARY_ATTRIBUTE}], [${exports.GLASS_STOP_ATTRIBUTE}]):hover:not(:disabled),
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='active'] [data-composer-card] :is([${exports.GLASS_PRIMARY_ATTRIBUTE}], [${exports.GLASS_STOP_ATTRIBUTE}]):hover:not(:disabled),
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='hero'] [data-composer-card] :is([${exports.GLASS_PRIMARY_ATTRIBUTE}], [${exports.GLASS_STOP_ATTRIBUTE}]):hover:not(:disabled),
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='hero'] [data-composer-card] :is([${exports.GLASS_PRIMARY_ATTRIBUTE}], [${exports.GLASS_STOP_ATTRIBUTE}]):hover:not(:disabled) {
-	background: color-mix(in srgb, var(--dsw-alias-button-info-hover, #7aaaff) 92%, transparent) !important;
-  }
-
-  /* 深色下那三笔：亮边与微光收得更紧（深色里一点点白就很跳），底部内阴影加重 */
-  body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] [data-phase='active'] [data-composer-card] :is([${exports.GLASS_PRIMARY_ATTRIBUTE}], [${exports.GLASS_STOP_ATTRIBUTE}]),
-  body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] [data-content-phase='active'] [data-composer-card] :is([${exports.GLASS_PRIMARY_ATTRIBUTE}], [${exports.GLASS_STOP_ATTRIBUTE}]),
-  body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] [data-phase='hero'] [data-composer-card] :is([${exports.GLASS_PRIMARY_ATTRIBUTE}], [${exports.GLASS_STOP_ATTRIBUTE}]),
-  body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] [data-content-phase='hero'] [data-composer-card] :is([${exports.GLASS_PRIMARY_ATTRIBUTE}], [${exports.GLASS_STOP_ATTRIBUTE}]) {
-	box-shadow:
-	  inset 0 1px 0 0 rgb(255 255 255 / 0.28),
-	  inset 0 0 0 1px rgb(255 255 255 / 0.1),
-	  inset 0 -10px 14px -12px rgb(0 0 0 / 0.5) !important;
-  }
-
-  /* 左下角那枚加号（添加文件或调指令）：同一块玻璃上的一片灰 */
-  /* 与主按钮同一套做法：底是 dsh 那个令牌（--dsw-specific-selector，比卡片底深一档），让出两成之后
-     卡片那层玻璃底从小圆底下透上来。三笔质感按 28px 的小圆收一遍（主按钮那三笔是给 34px 写的），
-     过渡与主按钮同值。不借主按钮那支蓝——它是次要操作，整枚染蓝会把「哪一枚是发送」弄糊。兜底色的
-     作用同主按钮：令牌改名时不至于整条声明作废，圆片还在、只是回到中性灰 */
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='active'] [data-composer-card] [${exports.GLASS_ADD_ATTRIBUTE}],
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='active'] [data-composer-card] [${exports.GLASS_ADD_ATTRIBUTE}],
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='hero'] [data-composer-card] [${exports.GLASS_ADD_ATTRIBUTE}],
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='hero'] [data-composer-card] [${exports.GLASS_ADD_ATTRIBUTE}] {
-	background: color-mix(in srgb, var(--dsw-specific-selector, rgb(127 132 142)) 80%, transparent) !important;
-	box-shadow:
-	  inset 0 1px 0 0 rgb(255 255 255 / 0.45),
-	  inset 0 0 0 1px rgb(255 255 255 / 0.3),
-	  inset 0 -10px 14px -12px rgb(15 17 21 / 0.12) !important;
-	transition: background-color 100ms ease !important;
-  }
-
-  /* dsh 那条 hover 规则（.add:hover:not(:disabled)）没有 !important，会被上面基础规则压掉，所以自
-     己写一条，浓淡与主按钮同一档：比静止更实一点 */
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='active'] [data-composer-card] [${exports.GLASS_ADD_ATTRIBUTE}]:hover:not(:disabled),
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='active'] [data-composer-card] [${exports.GLASS_ADD_ATTRIBUTE}]:hover:not(:disabled),
-  body[${exports.GLASS_ATTRIBUTE}] [data-phase='hero'] [data-composer-card] [${exports.GLASS_ADD_ATTRIBUTE}]:hover:not(:disabled),
-  body[${exports.GLASS_ATTRIBUTE}] [data-content-phase='hero'] [data-composer-card] [${exports.GLASS_ADD_ATTRIBUTE}]:hover:not(:disabled) {
-	background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover-solid, rgb(147 152 162)) 90%, transparent) !important;
-  }
-
-  /* 深色下那三笔与主按钮同一档收法，底部内阴影同样加重 */
-  body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] [data-phase='active'] [data-composer-card] [${exports.GLASS_ADD_ATTRIBUTE}],
-  body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] [data-content-phase='active'] [data-composer-card] [${exports.GLASS_ADD_ATTRIBUTE}],
-  body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] [data-phase='hero'] [data-composer-card] [${exports.GLASS_ADD_ATTRIBUTE}],
-  body[${exports.GLASS_ATTRIBUTE}][data-ds-dark-theme] [data-content-phase='hero'] [data-composer-card] [${exports.GLASS_ADD_ATTRIBUTE}] {
-	box-shadow:
-	  inset 0 1px 0 0 rgb(255 255 255 / 0.22),
-	  inset 0 0 0 1px rgb(255 255 255 / 0.08),
-	  inset 0 -10px 14px -12px rgb(0 0 0 / 0.4) !important;
-  }
-}
-`;
-    };
-
     __registry["chat/context-meter/context-meter-pie.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PIE_SIZE = void 0;
 exports.installContextMeterPie = installContextMeterPie;
+exports.installContextMeterGradient = installContextMeterGradient;
 exports.pieImage = pieImage;
 /**
- * 输入框下方那个「上下文占用」的比例圆：从环改成实心饼，按占用取色阶，并沿一条折点在圆心的折线切一刀，
- * 已占用那一块沿角平分线推开一段，缺口就是它原来的位置
+ * 输入框下方「上下文占用」的比例圆：两种样式共用识别、色阶、数字轮与安装生命周期
+ *
+ * 原版渐变保留 dsh 原来的环，只把已占用弧的描边换成一条 SVG linearGradient；饼图把环换成实心饼，
+ * 并沿一条折点在圆心的折线切一刀，已占用那一块沿角平分线推开一段，缺口就是它原来的位置
  *
  * dsh 没给这个圆任何语义属性，也没把它做成座位，只能从结构上认；认不出就什么都不做，不会把别的元素改花
  *
- * 颜色仍归样式表：这里只把求值后的颜色读出来涂进图里，色标与插值在 context-meter-styles
+ * 颜色仍归样式表：饼图把求值后的颜色读出来涂进图里，色标与插值在 context-meter-styles
  */
 const scheduler_1 = require("../motion/scheduler");
 const dom_contract_1 = require("../../dom-contract");
 const ramp_1 = require("../ramp");
 const reel_host_1 = require("../reel/reel-host");
-const reel_styles_1 = require("../reel/reel-styles");
 const context_meter_tone_1 = require("./context-meter-tone");
 const context_pressure_probe_1 = require("./context-pressure-probe");
 const context_meter_styles_1 = require("./context-meter-styles");
@@ -2262,13 +1883,37 @@ const FULL_TURN = Math.PI * 2;
 const PATH_PRECISION = 100;
 // 扩张那一下用多久。与数字滚动同一个时长：两件事通常同时发生，一起收才像一件事
 const GROW_MS = 220;
+// 原版环那段渐变描边用的 SVG 命名空间与定义节点上的标记
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+const GRADIENT_DEFS_ATTRIBUTE = "data-dsh-chat-ux-context-gradient-defs";
+// 原版环的渐变从顶端到低端沿色阶铺开：绿、浅绿、黄、橙黄、橙红、红，取色仍归 RAMP_TONE_CSS 的七个共用色调
+const GRADIENT_STOPS = [
+    ["0%", "--dsh-chat-ux-tone-green"],
+    ["20%", "--dsh-chat-ux-tone-green-light"],
+    ["40%", "--dsh-chat-ux-tone-yellow"],
+    ["60%", "--dsh-chat-ux-tone-orange"],
+    ["80%", "--dsh-chat-ux-tone-red-orange"],
+    ["100%", "--dsh-chat-ux-tone-red"],
+];
+// 每一条原版环渐变一个 id，避免同一文档里多枚比例圆指向同一条定义
+let nextGradientId = 0;
 // 每一枚饼当前的状态；键是那颗按钮
 const paintedPies = new WeakMap();
 /**
- * 装上这一处
+ * 装上上下文占用的饼图样式
  * 返回的卸载函数断开观察，并把写过的标记、属性、数字滚动与内联样式撤干净
  */
 function installContextMeterPie() {
+    return installContextMeter("pie");
+}
+/**
+ * 装上上下文占用的原版环加颜色渐变样式
+ * 返回的卸载函数断开观察，并把写过的标记、属性、数字滚动与内联样式撤干净
+ */
+function installContextMeterGradient() {
+    return installContextMeter("gradient");
+}
+function installContextMeter(style) {
     let dock = null;
     const motionScope = scheduler_1.motion.createScope("context-pie", "decoration");
     // 坞那一层带 data-composer-dock，比例圆与统计胶囊都是它的直接子元素；认过就记住，换会话换掉它时重认
@@ -2304,7 +1949,7 @@ function installContextMeterPie() {
         if (!Number.isFinite(usedTokens))
             return;
         const modelName = tokenProbe?.getAttribute(context_pressure_probe_1.CONTEXT_MODEL_ATTRIBUTE) ?? null;
-        paintContextMeter(only, motionScope, usedTokens, modelName);
+        paintContextMeter(only, motionScope, usedTokens, modelName, style);
     };
     paintDockChildren();
     const observer = new MutationObserver(() => motionScope.schedule(paintDockChildren));
@@ -2318,7 +1963,7 @@ function installContextMeterPie() {
     return () => {
         observer.disconnect();
         motionScope.dispose();
-        releasePieTakeover();
+        releaseContextMeterTakeover();
     };
 }
 /**
@@ -2414,9 +2059,12 @@ function round2(value) {
  * 给读数挂上数字滚动、把饼画成按钮的背景图
  * 认不出来的候选什么都不做
  */
-function paintContextMeter(root, motionScope, usedTokens, modelName) {
+function paintContextMeter(root, motionScope, usedTokens, modelName, style) {
     const trigger = root.querySelector(TRIGGER_SELECTOR);
-    if (!(trigger instanceof HTMLElement) || trigger.querySelector("svg") === null)
+    if (!(trigger instanceof HTMLElement))
+        return;
+    const svg = trigger.querySelector("svg");
+    if (svg === null)
         return;
     const reading = trigger.querySelector("span");
     if (!(reading instanceof HTMLElement))
@@ -2439,12 +2087,56 @@ function paintContextMeter(root, motionScope, usedTokens, modelName) {
     // 数字滚动挂在那串读数的旁边（按钮上），不是它里面：那一截归 dsh 的 React 管，读数一变它会重设
     // textContent，塞在里面的节点会被一起清掉（见 reel-host）
     (0, reel_host_1.paintReel)(trigger, reading, text);
+    if (style === "gradient") {
+        root.setAttribute(context_meter_styles_1.CONTEXT_GRADIENT_ATTRIBUTE, "");
+        if (!paintContextGradient(trigger, svg))
+            root.removeAttribute(context_meter_styles_1.CONTEXT_GRADIENT_ATTRIBUTE);
+        return;
+    }
     // 先让开、再读色：让开与色阶都由这条属性开门，属性晚一步的话 getComputedStyle 读到的还是 dsh 给那颗
     // 按钮的默认文字色，饼会画成灰的，而且要等到下一次 DOM 变化才会重画
     root.setAttribute(context_meter_styles_1.CONTEXT_PIE_ATTRIBUTE, "");
     // 画不出来就把属性撤回去：原环还在，读者看到的是一个环，而不是环被藏起来、饼又没有的空格
     if (!startPieGrow(trigger, percent, reading, motionScope))
         root.removeAttribute(context_meter_styles_1.CONTEXT_PIE_ATTRIBUTE);
+}
+/**
+ * 给原版环的已占用弧段换上颜色渐变：保留 dsh 自己那两个 circle 与 stroke-dasharray 几何，只往它的 svg
+ * 里塞一条 linearGradient，并把描边指过去
+ */
+function paintContextGradient(trigger, svg) {
+    const fillCircle = svg.querySelector("circle[stroke-dasharray]");
+    if (fillCircle === null)
+        return false;
+    const ringRadius = Number(fillCircle.getAttribute("r") ?? "");
+    if (!Number.isFinite(ringRadius) || ringRadius <= 0)
+        return false;
+    const ringBox = svg.viewBox.baseVal;
+    const ringCenterX = ringBox.x + ringBox.width / 2;
+    const ringCenterY = ringBox.y + ringBox.height / 2;
+    let defs = svg.querySelector("defs[" + GRADIENT_DEFS_ATTRIBUTE + "]");
+    let gradient = defs?.querySelector("linearGradient") ?? null;
+    if (defs === null || gradient === null) {
+        defs = document.createElementNS(SVG_NAMESPACE, "defs");
+        defs.setAttribute(GRADIENT_DEFS_ATTRIBUTE, "");
+        gradient = document.createElementNS(SVG_NAMESPACE, "linearGradient");
+        gradient.setAttribute("id", "dsh-chat-ux-context-gradient-" + String(++nextGradientId));
+        gradient.setAttribute("gradientUnits", "userSpaceOnUse");
+        gradient.setAttribute("x1", String(ringCenterX));
+        gradient.setAttribute("y1", String(ringCenterY - ringRadius));
+        gradient.setAttribute("x2", String(ringCenterX));
+        gradient.setAttribute("y2", String(ringCenterY + ringRadius));
+        for (const [offset, tone] of GRADIENT_STOPS) {
+            const stop = document.createElementNS(SVG_NAMESPACE, "stop");
+            stop.setAttribute("offset", offset);
+            stop.style.setProperty("stop-color", "var(" + tone + ")");
+            gradient.appendChild(stop);
+        }
+        defs.appendChild(gradient);
+        svg.insertBefore(defs, svg.firstChild);
+    }
+    trigger.style.setProperty(context_meter_styles_1.CONTEXT_GRADIENT_VARIABLE, "url(#" + (gradient.getAttribute("id") ?? "") + ")");
+    return true;
 }
 /**
  * 把读数对应的那张图画进那颗按钮，落在原来那枚图标所占据的那一格上
@@ -2516,24 +2208,30 @@ function reduceMotion() {
     return globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
 // 把写过的标记、色阶、数字滚动与内联样式撤干净，让原环原样回来
-function releasePieTakeover() {
-    for (const reading of document.querySelectorAll("[" + reel_styles_1.REEL_TAKEOVER_ATTRIBUTE + "]")) {
-        if (reading instanceof HTMLElement)
-            (0, reel_host_1.releaseReel)(reading);
-    }
-    for (const root of document.querySelectorAll("[" + context_meter_styles_1.CONTEXT_PIE_ATTRIBUTE + "]")) {
-        root.removeAttribute(context_meter_styles_1.CONTEXT_PIE_ATTRIBUTE);
-    }
-    for (const trigger of document.querySelectorAll("[" + ramp_1.RAMP_SPAN_ATTRIBUTE + "]")) {
-        if (!(trigger instanceof HTMLElement))
+function releaseContextMeterTakeover() {
+    const roots = document.querySelectorAll("[" + context_meter_styles_1.CONTEXT_PIE_ATTRIBUTE + "], [" + context_meter_styles_1.CONTEXT_GRADIENT_ATTRIBUTE + "]");
+    for (const root of roots) {
+        if (!(root instanceof HTMLElement))
             continue;
-        trigger.removeAttribute(ramp_1.RAMP_SPAN_ATTRIBUTE);
-        trigger.style.removeProperty(ramp_1.RAMP_POSITION_VAR);
-        trigger.style.removeProperty("background-image");
-        trigger.style.removeProperty("background-repeat");
-        trigger.style.removeProperty("background-size");
-        trigger.style.removeProperty("background-origin");
-        trigger.style.removeProperty("background-position");
+        const trigger = root.querySelector(TRIGGER_SELECTOR);
+        if (trigger instanceof HTMLElement) {
+            paintedPies.delete(trigger);
+            const reading = trigger.querySelector(":scope > span");
+            if (reading !== null)
+                (0, reel_host_1.releaseReel)(reading, trigger);
+            trigger.removeAttribute(ramp_1.RAMP_SPAN_ATTRIBUTE);
+            trigger.style.removeProperty(ramp_1.RAMP_POSITION_VAR);
+            trigger.style.removeProperty("background-image");
+            trigger.style.removeProperty("background-repeat");
+            trigger.style.removeProperty("background-size");
+            trigger.style.removeProperty("background-origin");
+            trigger.style.removeProperty("background-position");
+        }
+        for (const defs of root.querySelectorAll("defs[" + GRADIENT_DEFS_ATTRIBUTE + "]"))
+            defs.remove();
+        root.style.removeProperty(context_meter_styles_1.CONTEXT_GRADIENT_VARIABLE);
+        root.removeAttribute(context_meter_styles_1.CONTEXT_PIE_ATTRIBUTE);
+        root.removeAttribute(context_meter_styles_1.CONTEXT_GRADIENT_ATTRIBUTE);
     }
 }
     };
@@ -2610,18 +2308,15 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.GPT_ASTRA_CONTEXT_STOPS = exports.CONTEXT_STOPS = void 0;
 exports.contextStopsForModel = contextStopsForModel;
 /**
- * 上下文占用的两套六档色标，按上下文占用量（token）取色
+ * 上下文占用的六档色标，按上下文占用量（token）取色
  *
- * 200K 绿、240K 浅绿、280K 黄、320K 橙黄、360K 橙红、400K 红；低于 200K 一律绿，400K 及以后一律红。
- * 与 context-meter-styles.ts 的六段一一对应，不受模型上下文窗口大小影响。
+ * 25K 绿、28.3K 浅绿、31.7K 黄、35K 橙黄、40K 橙红、45K 红；低于 25K 一律绿，45K 及以后一律红。
+ * 其中 25K~35K 是绿到橙黄的渐变，35K~45K 是橙黄到红的渐变。六档与 context-meter-styles.ts 一一对应。
+ * 早期 GPT Astra 的专属色标已并入同一套 25K~45K 色阶，所有模型同口径。
  */
-exports.CONTEXT_STOPS = [200_000, 240_000, 280_000, 320_000, 360_000, 400_000];
-/**
- * GPT Astra 系列的专属色标：150K 绿、162.5K 浅绿、175K 黄、187.5K 橙黄、200K 橙红、272K 红
- *
- * 150K 到 200K 把整套绿到橙红的过渡铺开，200K 到 272K 从橙红收束到红；低于 150K 一律绿。
- */
-exports.GPT_ASTRA_CONTEXT_STOPS = [150_000, 162_500, 175_000, 187_500, 200_000, 272_000];
+exports.CONTEXT_STOPS = [25_000, 28_333, 31_667, 35_000, 40_000, 45_000];
+// 保留旧导出名给调用方兼容；模型专属色标现在与通用色标相同
+exports.GPT_ASTRA_CONTEXT_STOPS = exports.CONTEXT_STOPS;
 function contextStopsForModel(modelName) {
     if (modelName != null && /gpt.*?astra/i.test(modelName))
         return exports.GPT_ASTRA_CONTEXT_STOPS;
@@ -2661,23 +2356,27 @@ function installContextPressureProbe(slots) {
     __registry["chat/context-meter/context-meter-styles.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CONTEXT_METER_CSS = exports.CONTEXT_REST_VAR = exports.CONTEXT_PIE_ATTRIBUTE = void 0;
+exports.CONTEXT_METER_CSS = exports.CONTEXT_REST_VAR = exports.CONTEXT_GRADIENT_VARIABLE = exports.CONTEXT_GRADIENT_ATTRIBUTE = exports.CONTEXT_PIE_ATTRIBUTE = void 0;
 /**
- * 上下文占用那枚比例饼的样式
+ * 上下文占用的样式：原版环加颜色渐变，以及按占用量取色的实心饼图
  *
- * 这里只管三件事：把原环留成占位（不塌格）、给出色阶、给出未占用那一角的底色
+ * 原版渐变保留 dsh 原来的环，只把已占用弧的描边换成浏览器半区写进去的 SVG linearGradient；饼图由
+ * 浏览器半区画在按钮的背景图上，几何在 JS 里算：不走伪元素加 conic-gradient，是因为 dsh 的主题把
+ * corner-shape 全局设成 superellipse(1.5)（连 :before/:after 一起），border-radius: 50% 画出来是
+ * 圆角方块，而伪元素又只能从自定义属性里取值
  *
- * 饼本身由浏览器半区画在那颗按钮的背景图上，几何在 JS 里算：不走伪元素加 conic-gradient，是因为 dsh 的
- * 主题把 corner-shape 全局设成 superellipse(1.5)（连 :before/:after 一起），border-radius: 50% 画出来
- * 是圆角方块，而伪元素又只能从自定义属性里取值
- *
- * 色阶与命中率同一套机制（见 ../ramp）：通用模型 200K 之前一律绿、400K 起一律红。色只写在这份样式表里读数那一截的
- * color 上，浏览器半区读出来涂进 SVG，所以色值不能写成 var() 串
+ * 两种样式共用这里的读数让位、数字轮、色阶与未占用底色。色阶与命中率同一套机制（见 ../ramp）：
+ * 25K 之前一律绿、45K 起一律红。色写在读数那一截的 color 上，饼图的浏览器半区把它读出来
+ * 涂进 SVG，所以色值不能写成 var() 串
  */
 const ramp_1 = require("../ramp");
 const reel_styles_1 = require("../reel/reel-styles");
-// 挂在这个比例圆的根上：在，就说明这一处已经接管
+// 挂在比例圆的根上：在，就说明饼图这一样式已经接管
 exports.CONTEXT_PIE_ATTRIBUTE = "data-dsh-chat-ux-context-pie";
+// 挂在比例圆的根上：在，就说明原版环加颜色渐变这一样式已经接管
+exports.CONTEXT_GRADIENT_ATTRIBUTE = "data-dsh-chat-ux-context-gradient";
+// 原版环那段渐变描边引用哪一条 SVG linearGradient，由浏览器半区写到根上
+exports.CONTEXT_GRADIENT_VARIABLE = "--dsh-chat-ux-context-gradient";
 // 未占用那一角的底色；浏览器半区读它来涂底
 exports.CONTEXT_REST_VAR = "--dsh-chat-ux-context-rest";
 /**
@@ -2696,7 +2395,7 @@ body[data-ds-dark-theme] {
 
 /* 底色与扇形色都从读数那一截取：半区读它的 color 当扇形色、读它的这个属性当底色，两个数一次样式结算拿到。
    挂在读数上而不是按钮上，正是为了让主题切换（body 上的属性）走同一次继承 */
-[${exports.CONTEXT_PIE_ATTRIBUTE}] button > span {
+:is([${exports.CONTEXT_PIE_ATTRIBUTE}], [${exports.CONTEXT_GRADIENT_ATTRIBUTE}]) button > span {
   --dsh-chat-ux-context-rest: var(--dsh-chat-ux-context-rest-plain);
 }
 
@@ -2705,12 +2404,17 @@ body[data-ds-dark-theme] {
   visibility: hidden;
 }
 
-/* 读数与饼同色（就是下面那条 color 算出来的色）
+/* 原版渐变：保留 dsh 原来的环与轨道，只把已占用弧的描边换成从顶端绿到底端红的渐变 */
+[${exports.CONTEXT_GRADIENT_ATTRIBUTE}] button > svg circle[stroke-dasharray] {
+  stroke: var(${exports.CONTEXT_GRADIENT_VARIABLE}) !important;
+}
+
+/* 读数与图形的主色同色（就是下面那条 color 算出来的色）
 
    字号按输入框下方另一枚胶囊那一份来（StatsPills.module.css 的 .anchor，同样减 1px）。dsh 自己这两处
    本来就差 1px：它这一处用的是没减的 --dsh-content-font-size-secondary，于是同一行里两个挨着的数字
    不一样大，读者一眼看得出不齐 */
-[${exports.CONTEXT_PIE_ATTRIBUTE}] button > span {
+:is([${exports.CONTEXT_PIE_ATTRIBUTE}], [${exports.CONTEXT_GRADIENT_ATTRIBUTE}]) button > span {
   font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
 }
 
@@ -2720,7 +2424,7 @@ body[data-ds-dark-theme] {
 
    绝对定位同时把这一截从按钮那个 flex 行里摘出去，图标与它之间那道 6px 的 gap 也就不再算它；接手的
    数字滚动（挂在按钮上，见 reel-host）紧跟在图标后面，位置与原来的读数完全一样 */
-[${exports.CONTEXT_PIE_ATTRIBUTE}] button > span[${reel_styles_1.REEL_TAKEOVER_ATTRIBUTE}] {
+:is([${exports.CONTEXT_PIE_ATTRIBUTE}], [${exports.CONTEXT_GRADIENT_ATTRIBUTE}]) button > span[${reel_styles_1.REEL_TAKEOVER_ATTRIBUTE}] {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -2729,9 +2433,9 @@ body[data-ds-dark-theme] {
   clip-path: inset(50%);
 }
 
-/* 通用六个色标：200K 绿、240K 浅绿、280K 黄、320K 橙黄、360K 橙红、400K 红。低于 200K 一律绿，400K 及以后一律红，
-   读者不必等到 500K 才看见红。段规则只把这一段的两个端点挂上去（端点只是引用那组共用的色调，主题不同解析出来的
-   就不同），插值交给浏览器的 color-mix；两条饱和段只有一个端点，所以恒色 */
+/* 六个色标：25K 绿、28.3K 浅绿、31.7K 黄、35K 橙黄、40K 橙红、45K 红。低于 25K 一律绿，45K 及以后一律红。
+   25K~35K 由绿变橙黄，35K~45K 由橙黄变红。段规则只把这一段的两个端点挂上去（端点只是引用那组共用的色调，
+   主题不同解析出来的就不同），插值交给浏览器的 color-mix；两条饱和段只有一个端点，所以恒色 */
 [${ramp_1.RAMP_SPAN_ATTRIBUTE}='${ramp_1.RAMP_SPAN_LOW}'] {
   --dsh-chat-ux-context-from: var(--dsh-chat-ux-tone-green);
 }
@@ -2761,19 +2465,19 @@ body[data-ds-dark-theme] {
   --dsh-chat-ux-context-to: var(--dsh-chat-ux-tone-red);
 }
 
-/* 400K 及以后：两端都是红 */
+/* 45K 及以后：两端都是红 */
 [${ramp_1.RAMP_SPAN_ATTRIBUTE}='${ramp_1.RAMP_SPAN_HIGH}'] {
   --dsh-chat-ux-context-from: var(--dsh-chat-ux-tone-red);
 }
 
 /* 扇形色与读数色是同一个：色只写在这一处，浏览器半区把它读出来涂进 SVG。兜底那一条给的是段起点色
    （撑不起 color-mix 时退成六档取色），读数与饼仍然同色 */
-[${exports.CONTEXT_PIE_ATTRIBUTE}] button > span {
+:is([${exports.CONTEXT_PIE_ATTRIBUTE}], [${exports.CONTEXT_GRADIENT_ATTRIBUTE}]) button > span {
   color: var(--dsh-chat-ux-context-from, currentColor);
 }
 
 @supports (color: color-mix(in oklch, red, blue 50%)) {
-  [${exports.CONTEXT_PIE_ATTRIBUTE}] button > span {
+  :is([${exports.CONTEXT_PIE_ATTRIBUTE}], [${exports.CONTEXT_GRADIENT_ATTRIBUTE}]) button > span {
     color: color-mix(
       in oklch,
       var(--dsh-chat-ux-context-from),
@@ -6033,9 +5737,9 @@ function sameScreen(start, end, viewportExtent) {
  * 位移、形状、颜色和字层必须共用一条时间轴：任何一条单独跑快，卡顿时右边缘都会越出消息列。
  * clip-path 与 background-color 上不了合成器；形状走壳的 scale，内容用反向 scale 抵消。
  *
- * 替身就是真卡片那一棵子树：克隆带着它自己的 class 与 `data-*`，dsh 与玻璃的规则照样命中，只补一层
+ * 替身就是真卡片那一棵子树：克隆带着它自己的 class 与 `data-*`，dsh 的规则照样命中，只补一层
  * 阶段属性（见 `STAGE_ATTRIBUTES`）让那几条以祖先为条件的规则也成立。真卡片在飞行期间整个藏着，
- * 所以替身不必退而求其次去画一份平替：底色、`::before` 上的玻璃与盒内阴影全都由克隆自己画。
+ * 所以替身不必退而求其次去画一份平替：底色与盒内阴影全都由克隆自己画。
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RISE_DELAY = exports.RISE_OMEGA = exports.FLIGHT_MS = void 0;
@@ -6096,31 +5800,23 @@ const TUNING_KEY = 'dsh-chat-ux:send-flight';
 /** 这一段飞行正在用的参数；每段起飞前由 `readTuning()` 现读一次。 */
 let tuning = DEFAULT_TUNING;
 /**
- * 起手格那块底的**变量名**，不是色值：chat-ux 玻璃卡片落到实色之后的样子，深浅两档各一份。
+ * 起手格那块底的**变量名**，不是色值：发送替身起手格的底色，深浅两档各一份。
  *
  * 深浅两档写在样式表里（见 `send-flight-styles.ts` 的 `SLAB_FILL_VARIABLE` / `SLAB_SHEEN_VARIABLE`），由 dsh 自己的
  * `body[data-ds-dark-theme]` 切开。替身挂在 `ghostHost()` 也就是 `body` 下，变量直接继承得到，切主题
- * 时 CSS 自己重算——这里不读 DOM、不装观察器，也就不必为没开毛玻璃的页面准备兜底。
+ * 时 CSS 自己重算——这里不读 DOM、也不装观察器。
  *
  * **写变量名而不是色值的原因**在浅色里看不出来：挂上时 `opacity` 只有 `SLAB_HOLD_OPACITY`，读者看不见；
  * 起飞那一刻显形，同一帧 `tint` 还是全透明，屏幕上是整块底本身——底色要是浅白，深色模式下就是一道白闪。
  */
 const SLAB_FILL_VAR = 'var(--dsh-chat-ux-slab-fill, rgba(247, 247, 250, 0.85))';
 /**
- * 玻璃两端那两片极淡的色，横着铺：左端偏蓝、右端偏紫，中间完全透明。同样只认变量。
+ * 起手格两端那两片极淡的色，横着铺：左端偏蓝、右端偏紫，中间完全透明。同样只认变量。
  *
- * 照抄 chat-ux 玻璃卡片 `::before` 上那条四停渐变。卡片又宽又扁，横向的两端色读起来就是它的「对角」，
+ * 这是一条四停渐变；卡片又宽又扁，横向的两端色读起来就是它的「对角」，
  * 少了这一层，起手格会是一块平涂的灰白。括号外那个兜底是空的：变量缺席时整层渐变作废，底还在。
  */
 const SLAB_SHEEN_VAR = 'var(--dsh-chat-ux-slab-sheen, none)';
-/**
- * 起手格为什么不做真玻璃。
- *
- * 替身这里要还三笔账：它**在动**，背后那片像素每帧都得重新采样；圆角动画每帧在主线程改值，整层的
- * 绘制记录跟着每帧重录，模糊也只能回到主线程；`none` 与 `blur()` 之间还不可插值，结尾只能硬切。
- * 350 ms 的一段飞行换来的是把整段动画从纯合成拖回逐帧 raster——读者其实来不及看那点模糊。
- * 所以用卡片自己那块玻璃的底色加它那几笔内阴影模拟，七八成像，主线程一点不碰。
- */
 /**
  * 色块挂着等回显时的不透明度。
  *
@@ -6206,12 +5902,8 @@ const TEXT_PROPERTIES = [
  */
 const CARET_LAYER_SELECTOR = '[data-chat-ux-caret-layer]';
 /**
- * 卡片祖先链上的阶段属性。玻璃那几组选择器（见 `composer-glass-styles.ts`）把自己挂在
- * `[data-phase='active'] [data-composer-card]`、`[data-content-phase='active'] ...` 这样的条件上，
- * 替身离开真实祖先链之后就得自己补一层，否则克隆卡片交出底色之后背后什么都没有。
- *
- * 两个属性在 dsh 那里只跟自己的 class 配对（`.root[data-phase='active']`、`.embeddedBody[data-content-phase=...]`），
- * 所以单把属性补到替身的某一层上不会顺带命中 dsh 的规则，命中的只有本插件那几组玻璃。
+ * 卡片祖先链上的阶段属性。替身离开真实祖先链之后，把卡片此刻所处的阶段补到一层上，
+ * 让依赖祖先条件的规则也能命中。
  */
 const STAGE_ATTRIBUTES = ['data-phase', 'data-content-phase'];
 /**
@@ -6341,7 +6033,7 @@ function snapshotComposer(input, card) {
         ['box-sizing', 'border-box'],
         ['transform', 'none'],
         ['float', 'none'],
-        // 底与阴影交给克隆自己：它带着卡片自己的 class 与 `data-*`，dsh 与玻璃那几套规则在它身上照常
+        // 底与阴影交给克隆自己：它带着卡片自己的 class 与 `data-*`，dsh 的规则在它身上照常
         // 命中——真卡片在飞行期间藏着，替身画的就是它本身，不必再凑一份实色底的平替。盒内那几笔写进行内，
         // 盒外那些留给光晕层（见 `halo`）。
         ['box-shadow', shadow.inside === '' ? 'none' : shadow.inside],
@@ -6440,7 +6132,7 @@ function mountGhost(snapshot, origin) {
     halo.style.width = W0 + 'px';
     halo.style.height = H0 + 'px';
     halo.style.borderRadius = R0 + 'px';
-    // 只画盒外那一半：盒内那几笔（玻璃的三笔质感）长在克隆卡片自己身上，两层叠在同一处会加深。
+    // 只画盒外那一半：盒内那几笔阴影长在克隆卡片自己身上，两层叠在同一处会加深。
     halo.style.boxShadow = snapshot.shadowOutside;
     const shell = document.createElement('div');
     shell.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0;will-change:transform';
@@ -6458,11 +6150,7 @@ function mountGhost(snapshot, origin) {
     // 起手显式写一次圆角：动画还 pending 的那一两帧按 offset 0 画，慢机器上不写会先露一次方盒子。
     shell.style.borderRadius = R0 + 'px';
     shell.appendChild(scaler);
-    // 阶段层：display: contents 不生成盒子，只把真卡片祖先链上的阶段属性带进来。玻璃那几组
-    // [data-phase='active'] [data-composer-card]::before 因此在替身里也命中，克隆卡片于是自己画那份底
-    // ——半透明、背后模糊、三笔质感，与读者刚按过的那张卡片是同一个样子。
-    //
-    // 飞过消息列时也不会再透出下面滚过的字：玻璃把它们糊掉，没有玻璃时克隆的底本来就不透明。
+    // 阶段层：display: contents 不生成盒子，只把真卡片祖先链上的阶段属性带进来。
     const stage = document.createElement('div');
     stage.style.display = 'contents';
     for (const [name, value] of snapshot.stage)
@@ -7462,10 +7150,11 @@ const jsx_runtime_1 = require("react/jsx-runtime");
  * dsh 0.1.6 起把一个 bundle 自己的配置渲染在 bundle 的页面上、plugins.bundle.config 座位里、按包名 keyed；
  * 标题与面包屑由页面画，这里只是 view 为 page 时的那张表单
  *
- * 零件全是平台自带的：开关是 ui-primitives 的 Switch，档位是同一个包里的 SegmentedControl，覆盖徽标是 Tag，
+ * 布局照 dsh-tools 的设置页：顶部的 SegmentedTabs 分节，组外小标题加 DSH 原生圆角卡片，卡内每行 58px。
+ * 零件全是平台自带的：开关是 Switch，档位是 SegmentedControl，覆盖徽标是 Tag，长说明收在标签旁的 Tooltip。
  * 字段节奏与 --dsw-* 令牌见 config-card-styles.ts
  *
- * 开关与档位点一下即写，写入在途时控件禁用；点完之后从 host 读回来的值才算数，写入本身会吞掉传输层与版本号的失败
+ * 开关与档位点一下即写，写入在途时该行控件禁用；点完之后从 host 读回来的值才算数，写入本身会吞掉传输层与版本号的失败
  */
 const react_1 = require("react");
 const dsh_client_ui_primitives_1 = require("@deepseek-ai/dsh-client-ui-primitives");
@@ -7475,38 +7164,48 @@ const settings_scope_1 = require("./settings-scope");
 const AUTO_FOLD_FIELD = "autoFold";
 const CARET_FIELD = "caretMotion";
 const HIT_REEL_FIELD = "hitReel";
-const CONTEXT_PIE_FIELD = "contextPie";
-const COMPOSER_GLASS_FIELD = "composerGlass";
+const CONTEXT_METER_STYLE_FIELD = "contextMeterStyle";
 const LIVE_DIFF_FIELD = "liveDiff";
 const FOLLOW_FIELD = "followOnAppear";
 const SEND_FLIGHT_FIELD = "sendFlight";
 const ZH_COPY = {
-    summary: () => "光标动效、读数、输入框玻璃与发送气泡都在这里调。",
+    summary: () => "光标动效、读数与发送气泡都在这里调。",
+    sectionNavLabel: "dsh-chat-ux 设置分类",
+    sectionConversation: "对话",
+    sectionComposer: "输入区",
+    groupConversation: "对话体验",
+    groupComposer: "输入区与读数",
     autoFoldLabel: "自动开合",
-    autoFoldHint: "思考时思考行自己展开、思考结束就收起；工具调用开始时过程组自己打开、这一段跑完再收起。"
+    autoFoldHint: "思考行、过程组和 run_code 程序行运行时自动展开，结束后收起。",
+    autoFoldDetail: "思考时思考行自己展开、思考结束就收起；工具调用开始时过程组自己打开、这一段跑完再收起。"
         + "run_code 程序跑起来后，程序行自己展开，成功跑完再收起，出错或中断时保持展开。"
         + "你自己动手折叠过的，它不再打扰。",
     followLabel: "输出跟随",
-    followHint: "思考、回复和工具输出增长时平滑跟到末尾，展开或收起后也会补跟。往上翻时暂停，回到底部继续。",
+    followHint: "新内容出现时自动跟到末尾；往上翻会暂停，回到底部继续。",
+    followDetail: "思考、回复和工具输出增长时平滑跟到末尾，展开或收起后也会补跟。往上翻时暂停，回到底部继续。",
     caretLabel: "光标动效",
-    caretHint: "输入光标滑到新位置，而不是直接跳过去。「移动时」只在方向键、点击这类明确移动时滑动，"
+    caretHint: "输入光标滑到新位置，而不是直接跳过去。",
+    caretDetail: "输入光标滑到新位置，而不是直接跳过去。「移动时」只在方向键、点击这类明确移动时滑动，"
         + "打字瞬时；「无论何时」连打字也一起滑。关掉就用浏览器原本的光标。",
     caretOff: "关",
     caretMove: "移动时",
     caretTyping: "无论何时",
     reelLabel: "命中率转轮",
-    reelHint: "输入框下方那枚胶囊里的命中率变化时，变了的那几位数字在原地弹一下就落到新读数——"
+    reelHint: "命中率变化时，变化的数字位原地滚到新读数。",
+    reelDetail: "输入框下方那枚胶囊里的命中率变化时，变了的那几位数字在原地弹一下就落到新读数——"
         + "新的从下方一点落回来，旧的朝反方向淡出。关掉就直接换成新数字。",
-    pieLabel: "上下文占用饼",
-    pieHint: "输入框下方那圈上下文占用环换成一枚实心饼，按占用多少取色；已占用那一角沿折线切开、推开一点，"
-        + "像从盘子里切下来的一块。关掉就回到 dsh 原来的环。",
-    glassLabel: "输入框毛玻璃",
-    glassHint: "输入框那一块带一条蓝调渐变，底微微透出背后的一点色调，玻璃的亮边与内阴影也在这里；"
-        + "右下角那枚发送（跑起来时是停止）与左下角那枚加号跟着同一套材质。关掉就回到 dsh 原来的输入框与按钮。",
+    contextMeterLabel: "上下文占用样式",
+    contextMeterHint: "上下文占用的显示样式，可选原版渐变或饼图。",
+    contextMeterDetail: "输入框下方那圈上下文占用保留 dsh 原版环的样子，已占用的那一段带一条颜色渐变；"
+        + "也可以换成按占用量取色的实心饼图，已占用那一角沿折线切开、推开一点。",
+    contextMeterGradient: "原版渐变",
+    contextMeterPie: "饼图",
     liveDiffLabel: "实时改动行数",
-    liveDiffHint: "写入、编辑或应用补丁时，行尾的 +n -m 会跟着内容逐步更新。一次修改多个文件时，显示合计行数。",
+    liveDiffHint: "写入、编辑或应用补丁时，显示实时的 +n -m 行数。",
+    liveDiffDetail: "写入、编辑或应用补丁时，行尾的 +n -m 会跟着内容逐步更新。一次修改多个文件时，显示合计行数。",
     sendFlightLabel: "发送气泡形变",
-    sendFlightHint: "发出之后，一块与输入框同形同色的方块从输入框上沿升起，带在里面的就是刚发的那句话，一边收窄一边折行、"
+    sendFlightHint: "发送后，输入框收成落点气泡的形变过渡。",
+    sendFlightDetail: "发出之后，一块与输入框同形同色的方块从输入框上沿升起，带在里面的就是刚发的那句话，一边收窄一边折行、"
         + "换成气泡的颜色，落成落点那条气泡。关掉就回到 dsh 原来的样子。",
     overridden: "已覆盖",
     reset: "重置",
@@ -7515,37 +7214,47 @@ const ZH_COPY = {
     readOnly: "当前设置不可修改，改动无法保存。",
 };
 const EN_COPY = {
-    summary: () => "The caret motion, the readouts, the composer glass and the send bubble are all adjustable here.",
+    summary: () => "The caret motion, the readouts and the send bubble are all adjustable here.",
+    sectionNavLabel: "dsh-chat-ux setting sections",
+    sectionConversation: "Conversation",
+    sectionComposer: "Composer",
+    groupConversation: "Conversation flow",
+    groupComposer: "Composer and readouts",
     autoFoldLabel: "Automatic folding",
-    autoFoldHint: "A reasoning row opens while the model thinks and folds when thinking ends; a process group opens when a "
+    autoFoldHint: "Reasoning rows, process groups and run_code program rows open while active and fold when they finish.",
+    autoFoldDetail: "A reasoning row opens while the model thinks and folds when thinking ends; a process group opens when a "
         + "tool call starts and folds when that stretch ends; a run_code program row opens while the program runs "
         + "and folds once it succeeds, staying open if it errors or is stopped. "
         + "Anything you folded yourself is left alone.",
     followLabel: "Follow output",
-    followHint: "Smoothly follow replies, reasoning and tool output through expansion and collapse. Scroll up to pause and return to the bottom to resume.",
+    followHint: "Keep new output in view. Scroll up to pause, return to the bottom to resume.",
+    followDetail: "Smoothly follow replies, reasoning and tool output through expansion and collapse. Scroll up to pause and return to the bottom to resume.",
     caretLabel: "Caret motion",
-    caretHint: `The text cursor slides to its new position instead of jumping. "On move" animates deliberate moves — arrow `
-        + `keys, clicks — and leaves typing instant; "On typing" animates typing too. Off keeps the browser's own cursor.`,
+    caretHint: "The text cursor slides to its new position instead of jumping.",
+    caretDetail: "The text cursor slides to its new position instead of jumping. \"On move\" animates deliberate moves — arrow "
+        + "keys, clicks — and leaves typing instant; \"On typing\" animates typing too. Off keeps the browser's own cursor.",
     caretOff: "Off",
     caretMove: "On move",
     caretTyping: "On typing",
     reelLabel: "Cache-hit reels",
-    reelHint: "When the cache-hit rate in the pill below the composer changes, the digits that changed pop to their new "
+    reelHint: "Changed digits roll to the new cache-hit reading.",
+    reelDetail: "When the cache-hit rate in the pill below the composer changes, the digits that changed pop to their new "
         + "values — each one drops back in from just below while the old digit fades out the other way. Off swaps "
         + "the number instantly.",
-    pieLabel: "Context pie",
-    pieHint: "The context ring under the composer becomes a solid pie that takes its colour from how full the context "
-        + "is; the occupied slice is cut along a fold line and slides out a little, like a piece cut from a plate. "
-        + "Turning it off restores dsh's own ring.",
-    glassLabel: "Composer glass",
-    glassHint: "The composer carries its own blue gradient and lets a little of what sits behind it through; its "
-        + "highlight and inner shadow belong to this too, and the send button (stop while it runs) wears the "
-        + "same material. Turning it off restores dsh's own composer and button.",
+    contextMeterLabel: "Context meter style",
+    contextMeterHint: "How context occupancy is shown below the composer.",
+    contextMeterDetail: "The context ring under the composer keeps dsh's original shape, with a colour gradient on the occupied "
+        + "arc; or switch to a solid pie that takes its colour from how full the context is and lifts the cut "
+        + "slice away from the plate.",
+    contextMeterGradient: "Original gradient",
+    contextMeterPie: "Pie",
     liveDiffLabel: "Live change counts",
-    liveDiffHint: "Show live +n -m counts while writing, editing, or applying a patch. A single patch spanning multiple files "
+    liveDiffHint: "Show live +n -m counts while writing, editing, or applying a patch.",
+    liveDiffDetail: "Show live +n -m counts while writing, editing, or applying a patch. A single patch spanning multiple files "
         + "shows their combined counts.",
     sendFlightLabel: "Send bubble morph",
-    sendFlightHint: "Once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed. "
+    sendFlightHint: "The composer morphs into the sent bubble.",
+    sendFlightDetail: "Once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed. "
         + "It narrows and re-wraps as it goes, then turns into the colour of the bubble it lands on. "
         + "Off restores dsh's own behaviour.",
     overridden: "Overridden",
@@ -7555,7 +7264,7 @@ const EN_COPY = {
         + "plugin is enabled in this environment, then open this page again.",
     readOnly: "These settings cannot be changed, so edits cannot be saved.",
 };
-// 渲染这个插件的配置：几个开关与光标动效的三档；页面要摘要时只给那一行字
+// 渲染这个插件的配置：顶部按对话、输入区分节，内容分成原生圆角卡片；页面要摘要时只给那一行字
 function ChatUxConfigCard({ scope, locale, view }) {
     const snapshot = (0, react_1.useSyncExternalStore)((0, react_1.useCallback)((listener) => scope.subscribe(listener), [scope]), () => scope.getSnapshot());
     // 跟着 host 的语言偏好走，每次切换都重新渲染；locale 服务缺席时问浏览器，认不出英文就落中文
@@ -7568,51 +7277,81 @@ function ChatUxConfigCard({ scope, locale, view }) {
     // 两条都认不出英文就用中文。dsh 自己把认不出的语言落回英文，这张卡片不跟它：中文是这套文案的主要读者
     const language = nonEmpty(activeLanguage) ?? nonEmpty(browserLanguage) ?? "zh";
     const copy = language.toLowerCase().split("-")[0] === "en" ? EN_COPY : ZH_COPY;
-    const [saving, setSaving] = (0, react_1.useState)(false);
-    const [saveFailed, setSaveFailed] = (0, react_1.useState)(false);
+    const [section, setSection] = (0, react_1.useState)("conversation");
+    const [savingField, setSavingField] = (0, react_1.useState)(null);
+    const [failedField, setFailedField] = (0, react_1.useState)(null);
     const fieldId = (0, react_1.useId)();
     const autoFoldOn = storedAutoFold(snapshot.value);
     const followOn = storedFollow(snapshot.value);
     const reelOn = storedHitReel(snapshot.value);
-    const pieOn = storedContextPie(snapshot.value);
-    const glassOn = storedGlass(snapshot.value);
+    const contextMeterStyle = storedContextMeterStyle(snapshot.value);
     const liveDiffOn = storedLiveDiff(snapshot.value);
     const caretMode = storedCaret(snapshot.value);
     const sendFlightOn = storedSendFlight(snapshot.value);
     const unavailable = snapshot.status === "unavailable";
     const readOnly = snapshot.writable === false;
-    const controlsDisabled = saving || unavailable || readOnly;
+    const controlsDisabled = unavailable || readOnly;
+    const disabledFor = (field) => controlsDisabled || savingField === field;
     const caretOptionList = [
         { value: "off", label: copy.caretOff },
         { value: "move", label: copy.caretMove },
         { value: "typing", label: copy.caretTyping },
     ];
+    const contextMeterStyleOptions = [
+        { value: "gradient", label: copy.contextMeterGradient },
+        { value: "pie", label: copy.contextMeterPie },
+    ];
+    const sectionTabs = [
+        { value: "conversation", label: copy.sectionConversation, id: fieldId + "-section-conversation", panelId: fieldId + "-section-conversation-panel" },
+        { value: "composer", label: copy.sectionComposer, id: fieldId + "-section-composer", panelId: fieldId + "-section-composer-panel" },
+    ];
     if (view === "summary")
         return (0, jsx_runtime_1.jsx)(jsx_runtime_1.Fragment, { children: copy.summary() });
-    // 没有东西服务的命名空间，给的是页面自己那些卡片给的同一行回答，而不是 host 会拒绝的控件
-    if (unavailable)
-        return (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.unavailable });
     // 写入一个字段，再从 host 读回来确认它真的落地了
     const writeField = async (field, next, readBack) => {
-        setSaving(true);
-        setSaveFailed(false);
-        const accepted = await scope.set(field, next);
-        const landed = accepted && readBack(scope.getSnapshot().value) === next;
-        setSaveFailed(!landed);
-        setSaving(false);
+        setSavingField(field);
+        setFailedField(null);
+        try {
+            const accepted = await scope.set(field, next);
+            const landed = accepted && readBack(scope.getSnapshot().value) === next;
+            if (!landed)
+                setFailedField(field);
+        }
+        catch {
+            setFailedField(field);
+        }
+        finally {
+            setSavingField(null);
+        }
     };
     // 清掉用户层里的覆盖，让取值退回默认层
     const resetField = async (field) => {
-        setSaving(true);
-        setSaveFailed(false);
-        await scope.unset(field);
-        setSaveFailed(userLayerHasField(scope.getSnapshot().user, field));
-        setSaving(false);
+        setSavingField(field);
+        setFailedField(null);
+        try {
+            await scope.unset(field);
+            if (userLayerHasField(scope.getSnapshot().user, field))
+                setFailedField(field);
+        }
+        catch {
+            setFailedField(field);
+        }
+        finally {
+            setSavingField(null);
+        }
     };
-    // 一行开关的骨架：标签、说明、覆盖徽标、控件；用户层盖过这个字段时才挂徽标与重置。
-    // indented 只给子开关用：缩进一格、左边挂一条竖线，读起来属于上面那一行。
-    const rowChrome = (field, label, hint, control, indented = false) => ((0, jsx_runtime_1.jsxs)("div", { className: indented ? config_card_styles_1.CARD_CLASS.row + " " + config_card_styles_1.CARD_CLASS.childRow : config_card_styles_1.CARD_CLASS.row, children: [(0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.rowText, children: [(0, jsx_runtime_1.jsx)("div", { className: config_card_styles_1.CARD_CLASS.labelLine, children: (0, jsx_runtime_1.jsx)("span", { className: config_card_styles_1.CARD_CLASS.label, children: label }) }), (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.hint, children: hint })] }), userLayerHasField(snapshot.user, field) && ((0, jsx_runtime_1.jsxs)("span", { className: config_card_styles_1.CARD_CLASS.badges, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Tag, { tone: "neutral", children: copy.overridden }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: config_card_styles_1.CARD_CLASS.reset, disabled: controlsDisabled, onClick: () => void resetField(field), children: copy.reset })] })), control] }));
-    return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.form, "data-plugin-config-form": "dsh-chat-ux", children: [readOnly && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.readOnly }), rowChrome(AUTO_FOLD_FIELD, copy.autoFoldLabel, copy.autoFoldHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: autoFoldOn, disabled: controlsDisabled, label: copy.autoFoldLabel, onChange: (next) => void writeField(AUTO_FOLD_FIELD, next, storedAutoFold) }))), rowChrome(FOLLOW_FIELD, copy.followLabel, copy.followHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: followOn, disabled: controlsDisabled, label: copy.followLabel, onChange: (next) => void writeField(FOLLOW_FIELD, next, storedFollow) }))), rowChrome(CARET_FIELD, copy.caretLabel, copy.caretHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-caret", value: caretMode, options: caretOptionList, onChange: (next) => void writeField(CARET_FIELD, next, storedCaret), label: copy.caretLabel, disabled: controlsDisabled, className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(HIT_REEL_FIELD, copy.reelLabel, copy.reelHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: reelOn, disabled: controlsDisabled, label: copy.reelLabel, onChange: (next) => void writeField(HIT_REEL_FIELD, next, storedHitReel) }))), rowChrome(CONTEXT_PIE_FIELD, copy.pieLabel, copy.pieHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: pieOn, disabled: controlsDisabled, label: copy.pieLabel, onChange: (next) => void writeField(CONTEXT_PIE_FIELD, next, storedContextPie) }))), rowChrome(COMPOSER_GLASS_FIELD, copy.glassLabel, copy.glassHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: glassOn, disabled: controlsDisabled, label: copy.glassLabel, onChange: (next) => void writeField(COMPOSER_GLASS_FIELD, next, storedGlass) }))), rowChrome(LIVE_DIFF_FIELD, copy.liveDiffLabel, copy.liveDiffHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: liveDiffOn, disabled: controlsDisabled, label: copy.liveDiffLabel, onChange: (next) => void writeField(LIVE_DIFF_FIELD, next, storedLiveDiff) }))), rowChrome(SEND_FLIGHT_FIELD, copy.sendFlightLabel, copy.sendFlightHint, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: sendFlightOn, disabled: controlsDisabled, label: copy.sendFlightLabel, onChange: (next) => void writeField(SEND_FLIGHT_FIELD, next, storedSendFlight) }))), saveFailed && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.failed, role: "status", children: copy.failed })] }));
+    // 一行设置：标签、说明、详情按钮、覆盖徽标与重置，右侧是控件；错误就地落在这一行的说明下面。
+    // 长说明收进标签旁的提示图标，行内只留一眼能扫完的短说明
+    const rowChrome = (field, label, hint, detail, control) => {
+        const overridden = userLayerHasField(snapshot.user, field);
+        const failed = failedField === field;
+        return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.row, children: [(0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.rowText, children: [(0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.labelLine, children: [(0, jsx_runtime_1.jsx)("span", { className: config_card_styles_1.CARD_CLASS.label, children: label }), (0, jsx_runtime_1.jsx)(LabelInfo, { text: detail, label: label }), overridden && ((0, jsx_runtime_1.jsxs)("span", { className: config_card_styles_1.CARD_CLASS.badges, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Tag, { tone: "neutral", children: copy.overridden }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: config_card_styles_1.CARD_CLASS.reset, "aria-label": `${copy.reset} ${label}`, disabled: disabledFor(field), onClick: () => void resetField(field), children: copy.reset })] }))] }), (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.hint, children: hint }), failed && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.failed, role: "alert", children: copy.failed })] }), control] }));
+    };
+    return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.form, "data-plugin-config-form": "dsh-chat-ux", children: [(0, jsx_runtime_1.jsx)("div", { className: config_card_styles_1.CARD_CLASS.tabs, children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedTabs, { items: sectionTabs, value: section, onChange: setSection, label: copy.sectionNavLabel, size: "sm" }) }), unavailable && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.unavailable }), readOnly && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.readOnly }), (0, jsx_runtime_1.jsx)("section", { id: fieldId + "-section-conversation-panel", role: "tabpanel", "aria-labelledby": fieldId + "-section-conversation", "aria-hidden": section !== "conversation", hidden: section !== "conversation", children: (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.group, children: [(0, jsx_runtime_1.jsx)("h3", { className: config_card_styles_1.CARD_CLASS.groupTitle, children: copy.groupConversation }), (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.groupCard, children: [rowChrome(AUTO_FOLD_FIELD, copy.autoFoldLabel, copy.autoFoldHint, copy.autoFoldDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: autoFoldOn, disabled: disabledFor(AUTO_FOLD_FIELD), label: copy.autoFoldLabel, onChange: (next) => void writeField(AUTO_FOLD_FIELD, next, storedAutoFold) }))), rowChrome(FOLLOW_FIELD, copy.followLabel, copy.followHint, copy.followDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: followOn, disabled: disabledFor(FOLLOW_FIELD), label: copy.followLabel, onChange: (next) => void writeField(FOLLOW_FIELD, next, storedFollow) }))), rowChrome(LIVE_DIFF_FIELD, copy.liveDiffLabel, copy.liveDiffHint, copy.liveDiffDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: liveDiffOn, disabled: disabledFor(LIVE_DIFF_FIELD), label: copy.liveDiffLabel, onChange: (next) => void writeField(LIVE_DIFF_FIELD, next, storedLiveDiff) })))] })] }) }), (0, jsx_runtime_1.jsx)("section", { id: fieldId + "-section-composer-panel", role: "tabpanel", "aria-labelledby": fieldId + "-section-composer", "aria-hidden": section !== "composer", hidden: section !== "composer", children: (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.group, children: [(0, jsx_runtime_1.jsx)("h3", { className: config_card_styles_1.CARD_CLASS.groupTitle, children: copy.groupComposer }), (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.groupCard, children: [rowChrome(CARET_FIELD, copy.caretLabel, copy.caretHint, copy.caretDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-caret", value: caretMode, options: caretOptionList, onChange: (next) => void writeField(CARET_FIELD, next, storedCaret), label: copy.caretLabel, disabled: disabledFor(CARET_FIELD), className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(HIT_REEL_FIELD, copy.reelLabel, copy.reelHint, copy.reelDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: reelOn, disabled: disabledFor(HIT_REEL_FIELD), label: copy.reelLabel, onChange: (next) => void writeField(HIT_REEL_FIELD, next, storedHitReel) }))), rowChrome(CONTEXT_METER_STYLE_FIELD, copy.contextMeterLabel, copy.contextMeterHint, copy.contextMeterDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-context-meter-style", value: contextMeterStyle, options: contextMeterStyleOptions, onChange: (next) => void writeField(CONTEXT_METER_STYLE_FIELD, next, storedContextMeterStyle), label: copy.contextMeterLabel, disabled: disabledFor(CONTEXT_METER_STYLE_FIELD), className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(SEND_FLIGHT_FIELD, copy.sendFlightLabel, copy.sendFlightHint, copy.sendFlightDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: sendFlightOn, disabled: disabledFor(SEND_FLIGHT_FIELD), label: copy.sendFlightLabel, onChange: (next) => void writeField(SEND_FLIGHT_FIELD, next, storedSendFlight) })))] })] }) })] }));
+}
+// 标签旁的说明按钮：点击或聚焦后显示完整说明，触屏也能读
+function LabelInfo({ text, label }) {
+    return ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Tooltip, { label: text, side: "top", delayMs: 200, maxWidth: 320, portal: true, openOnClick: true, children: (0, jsx_runtime_1.jsx)("button", { type: "button", className: config_card_styles_1.CARD_CLASS.info, "aria-label": label, children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconInfoOutlineRegular, { size: 13 }) }) }));
 }
 function storedAutoFold(value) {
     return value?.autoFold ?? settings_scope_1.DEFAULT_AUTO_FOLD;
@@ -7626,11 +7365,8 @@ function storedHitReel(value) {
 function storedLiveDiff(value) {
     return value?.liveDiff ?? settings_scope_1.DEFAULT_LIVE_DIFF;
 }
-function storedContextPie(value) {
-    return value?.contextPie ?? settings_scope_1.DEFAULT_CONTEXT_PIE;
-}
-function storedGlass(value) {
-    return value?.composerGlass ?? settings_scope_1.DEFAULT_COMPOSER_GLASS;
+function storedContextMeterStyle(value) {
+    return value?.contextMeterStyle ?? settings_scope_1.DEFAULT_CONTEXT_METER_STYLE;
 }
 function storedCaret(value) {
     return value?.caretMotion ?? settings_scope_1.DEFAULT_CARET_MOTION;
@@ -7656,10 +7392,10 @@ function userLayerHasField(user, field) {
 /**
  * 插件配置卡片的样式。
  *
- * 与插件管理页表达自己的方式一致：同一套 --dsw-* 令牌、同一套字段节奏与控件几何，一张夹在两张官方
- * 卡片中间的卡片该读起来像这一页自己的一部分
+ * 与 dsh-tools 的设置页同一套做法：顶部用原生 SegmentedTabs 分节，组标题在卡片外，
+ * 组内是 DSH 原生圆角卡片，每一行撑满 58px、以半个像素的分隔线隔开。颜色全部取 --dsw-* 令牌，
+ * 深浅色自动跟随；控件仍交给 ui-primitives 的 Switch 和 SegmentedControl
  *
- * 开关本身不在这里画，用的是平台提供的 Switch；这一份只管把标题、说明与控件摆成官方开关行的样子
  * 保持纯文本的理由与聊天区样式表相同：client bundle 单文件自包含，没有资源 URL
  */
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -7667,12 +7403,16 @@ exports.CARD_CSS = exports.CARD_CLASS = void 0;
 // 卡片渲染的类名，带前缀所以不会和宿主页面的类名撞车（那一页用的是带 hash 的 CSS Modules 名，插件的样式表是普通的全局 CSS）
 exports.CARD_CLASS = {
     form: "dsh-chat-ux-card-form",
+    tabs: "dsh-chat-ux-card-tabs",
     notice: "dsh-chat-ux-card-notice",
+    group: "dsh-chat-ux-card-group",
+    groupTitle: "dsh-chat-ux-card-group-title",
+    groupCard: "dsh-chat-ux-card-group-card",
     row: "dsh-chat-ux-card-row",
-    childRow: "dsh-chat-ux-card-child-row",
     rowText: "dsh-chat-ux-card-row-text",
     label: "dsh-chat-ux-card-label",
     labelLine: "dsh-chat-ux-card-label-line",
+    info: "dsh-chat-ux-card-info",
     badges: "dsh-chat-ux-card-badges",
     reset: "dsh-chat-ux-card-reset",
     hint: "dsh-chat-ux-card-hint",
@@ -7684,60 +7424,132 @@ exports.CARD_CSS = `/* dsh-chat-ux —— 插件配置卡片 */
 .${exports.CARD_CLASS.form} {
   display: flex;
   flex-direction: column;
+  gap: 24px;
+  width: 100%;
+  max-width: 780px;
+  min-width: 0;
+  padding: 4px 0 16px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.${exports.CARD_CLASS.tabs} {
+  max-width: 360px;
 }
 
 .${exports.CARD_CLASS.notice} {
-  margin: 0 0 12px;
-  color: var(--dsw-alias-label-tertiary);
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-secondary);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 18px;
+}
+
+/* 组外小标题，卡内不画横贯的粗分隔：一个组是一张原生圆角卡片 */
+.${exports.CARD_CLASS.group} {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.${exports.CARD_CLASS.groupTitle} {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 22px;
+}
+
+.${exports.CARD_CLASS.groupCard} {
+  min-width: 0;
+  padding: 0 16px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l2));
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-2));
 }
 
 .${exports.CARD_CLASS.row} {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 12px 0;
+  justify-content: space-between;
+  gap: 10px 20px;
+  min-height: 58px;
+  padding: 14px 0;
+}
+
+.${exports.CARD_CLASS.row}:not(:last-child) {
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
 }
 
 .${exports.CARD_CLASS.rowText} {
   display: flex;
-  flex: 1;
+  flex: 1 1 200px;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
+  min-width: 0;
+}
+
+.${exports.CARD_CLASS.labelLine} {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
   min-width: 0;
 }
 
 .${exports.CARD_CLASS.label} {
   min-width: 0;
   color: var(--dsw-alias-label-primary);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.5;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
 }
 
-/* 标签那一行：行内 flex，标签后面再跟什么小标都不会把说明挤下去 */
-.${exports.CARD_CLASS.labelLine} {
-  display: flex;
+.${exports.CARD_CLASS.info} {
+  display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: help;
+}
+
+.${exports.CARD_CLASS.info}:hover {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.${exports.CARD_CLASS.info}:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
 }
 
 .${exports.CARD_CLASS.badges} {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px 6px;
 }
 
 .${exports.CARD_CLASS.reset} {
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--dsw-alias-label-secondary);
+  padding: 1px 6px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
   font: inherit;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 18px;
   cursor: pointer;
 }
 
@@ -7753,29 +7565,14 @@ exports.CARD_CSS = `/* dsh-chat-ux —— 插件配置卡片 */
   margin: 0;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 18px;
 }
 
 .${exports.CARD_CLASS.failed} {
-  margin: 0 0 4px;
-  color: var(--dsw-alias-label-error);
+  margin: 0;
+  color: var(--dsw-alias-state-error-primary);
   font-size: 12px;
-  line-height: 1.5;
-}
-
-/* 首行之外每一行都带一条分隔线，各行于是有同一个节奏 */
-.${exports.CARD_CLASS.row}:not(:first-child) {
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
-}
-
-/* 子开关：缩进一格、左边挂一条竖线，读起来属于上面那一行。
-   竖线取与分隔线同一个令牌，自己不再画上分隔线，好让这一段连成一块。
-   16px 是标题栏与说明之间那种一步的距离，不另造一套间距 */
-.${exports.CARD_CLASS.row}.${exports.CARD_CLASS.childRow} {
-  border-top: none;
-  padding-top: 4px;
-  padding-left: 16px;
-  box-shadow: inset 1px 0 0 var(--dsw-alias-border-l2);
+  line-height: 18px;
 }
 
 /* 分段控件由平台自己画（ui-primitives 的 SegmentedControl），这里只保证它不被左侧文字挤扁：
@@ -7830,7 +7627,7 @@ exports.ALL_CSS = exports.CHAT_AREA_CSS = exports.STYLE_ID = void 0;
  * 聊天区样式。写成纯文本是因为 client bundle 必须单文件自包含，DSH 的 client 模块加载器不提供资源 URL。
  *
  * ALL_CSS 是注入的那一张表：下面这份聊天区规则，再加上调色板、数字滚动、程序行数量、卡片、插入符、
- * 文件变更行、折叠体入场、输入框玻璃与输入框滚动条那几份各自的 *-styles.ts
+ * 文件变更行、折叠体入场与输入框滚动条那几份各自的 *-styles.ts
  */
 const send_flight_styles_1 = require("./chat/send-flight/send-flight-styles");
 const caret_motion_styles_1 = require("./chat/caret/caret-motion-styles");
@@ -7839,7 +7636,6 @@ const reel_styles_1 = require("./chat/reel/reel-styles");
 const program_count_styles_1 = require("./chat/program-count/program-count-styles");
 const config_card_styles_1 = require("./settings/config-card-styles");
 const cache_hit_styles_1 = require("./chat/cache-hit/cache-hit-styles");
-const composer_glass_styles_1 = require("./chat/composer-glass/composer-glass-styles");
 const composer_scroll_styles_1 = require("./chat/composer-scroll/composer-scroll-styles");
 const context_meter_styles_1 = require("./chat/context-meter/context-meter-styles");
 const file_mutation_styles_1 = require("./chat/file-mutation/file-mutation-styles");
@@ -7940,7 +7736,7 @@ exports.CHAT_AREA_CSS = `/* dsh-chat-ux —— 聊天区 */
  * 注入的那一张样式表：本插件拥有的常驻规则，按下面的顺序拼起来。
  * 加了带 CSS 的特性，把它的 CSS 加进这张清单，入口只认这一处，不再自己拼
  */
-exports.ALL_CSS = [exports.CHAT_AREA_CSS, follow_probe_styles_1.FOLLOW_PROBE_CSS, send_flight_styles_1.SEND_FLIGHT_CSS, ramp_1.RAMP_TONE_CSS, reel_styles_1.REEL_CSS, program_count_styles_1.PROGRAM_COUNT_CSS, config_card_styles_1.CARD_CSS, caret_motion_styles_1.CARET_MOTION_CSS, cache_hit_styles_1.CACHE_HIT_CSS, context_meter_styles_1.CONTEXT_METER_CSS, file_mutation_styles_1.FILE_MUTATION_CSS, fold_motion_styles_1.FOLD_MOTION_CSS, composer_glass_styles_1.COMPOSER_GLASS_CSS, composer_scroll_styles_1.COMPOSER_SCROLL_CSS, timeline_styles_1.TIMELINE_CSS, team_toggle_1.TEAM_CSS].join("\n");
+exports.ALL_CSS = [exports.CHAT_AREA_CSS, follow_probe_styles_1.FOLLOW_PROBE_CSS, send_flight_styles_1.SEND_FLIGHT_CSS, ramp_1.RAMP_TONE_CSS, reel_styles_1.REEL_CSS, program_count_styles_1.PROGRAM_COUNT_CSS, config_card_styles_1.CARD_CSS, caret_motion_styles_1.CARET_MOTION_CSS, cache_hit_styles_1.CACHE_HIT_CSS, context_meter_styles_1.CONTEXT_METER_CSS, file_mutation_styles_1.FILE_MUTATION_CSS, fold_motion_styles_1.FOLD_MOTION_CSS, composer_scroll_styles_1.COMPOSER_SCROLL_CSS, timeline_styles_1.TIMELINE_CSS, team_toggle_1.TEAM_CSS].join("\n");
     };
 
     __registry["chat/send-flight/send-flight-styles.js"] = function (module, exports, require) {
@@ -7959,7 +7755,6 @@ exports.ALL_CSS = [exports.CHAT_AREA_CSS, follow_probe_styles_1.FOLLOW_PROBE_CSS
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SEND_FLIGHT_CSS = exports.SLAB_SHEEN_VARIABLE = exports.SLAB_FILL_VARIABLE = void 0;
-const composer_glass_styles_1 = require("../composer-glass/composer-glass-styles");
 /** 色块替身的底色变量，挂在 `body` 上由替身继承（见 `send-morph.ts` 的 `SLAB_FILL_VAR`）。 */
 exports.SLAB_FILL_VARIABLE = '--dsh-chat-ux-slab-fill';
 /** 色块替身那两片渐变的变量（见 `SLAB_SHEEN_VAR`）。 */
@@ -7967,15 +7762,8 @@ exports.SLAB_SHEEN_VARIABLE = '--dsh-chat-ux-slab-sheen';
 /**
  * 整份样式，由 `styles.ts` 拼进那张 `<style>`。
  *
- * 起手色要的就是「chat-ux 玻璃卡片落到实色之后的样子」，玻璃那边已经按主题备好了
- * `--dsh-chat-ux-glass-base`（浅色压过一点灰，深色换成 neutral-bluish-850 那一档）与让出多少的
- * `--dsh-chat-ux-glass-alpha`。直接引用它们，以后调玻璃不必再回来改一遍色块。
- *
- * 浅色这一档同时是**兜底**：读者关掉毛玻璃时那两个变量不在，`var()` 里的字面值接上（与旧版写死的
- * 那三条逐字相同），于是起手块与以前一模一样。
- *
- * 深色那两片渐变比浅色浓一档（0.035 / 0.03 对 0.022 / 0.018）：同样的透明度叠在深底上几乎看不见。
- * 括号里是空兜底的那条——变量缺席时整层渐变作废，底还在，不会算出一块黑。
+ * 浅色与深色各一组起手色。深色那两片渐变比浅色浓一档（0.035 / 0.03 对 0.022 / 0.018）：同样的透明度
+ * 叠在深底上几乎看不见。
  */
 exports.SEND_FLIGHT_CSS = `/* dsh-chat-ux —— 发送气泡的起飞 */
 [data-chat-ux-send-flight] {
@@ -7987,24 +7775,9 @@ body {
   ${exports.SLAB_SHEEN_VARIABLE}: linear-gradient(to right, rgb(122 155 240 / 0.022) 0%, rgb(122 155 240 / 0) 38%, rgb(143 137 184 / 0) 64%, rgb(143 137 184 / 0.018) 100%);
 }
 
-/* 有毛玻璃就走它那块底：深浅两档、让出多少都由那边定，色块跟着走 */
-@supports (color: color-mix(in srgb, white 50%, transparent)) {
-  body[${composer_glass_styles_1.GLASS_ATTRIBUTE}] {
-    ${exports.SLAB_FILL_VARIABLE}: color-mix(in srgb, var(--dsh-chat-ux-glass-base, #f7f7fa) var(--dsh-chat-ux-glass-alpha, 70%), transparent);
-  }
-}
-
-/* 深色这一档两层：底先取 dsh 自己的输入面色（没开毛玻璃时就是它），开了毛玻璃再由下面那条压过去。
-   两片渐变也跟着浓一档——同样的透明度叠在深底上几乎看不见 */
 body[data-ds-dark-theme] {
   ${exports.SLAB_FILL_VARIABLE}: color-mix(in srgb, var(--dsw-specific-input-major, #1b2028) 88%, transparent);
   ${exports.SLAB_SHEEN_VARIABLE}: linear-gradient(to right, rgb(122 155 240 / 0.035) 0%, rgb(122 155 240 / 0) 38%, rgb(143 137 184 / 0) 64%, rgb(143 137 184 / 0.03) 100%);
-}
-
-@supports (color: color-mix(in srgb, white 50%, transparent)) {
-  body[${composer_glass_styles_1.GLASS_ATTRIBUTE}][data-ds-dark-theme] {
-    ${exports.SLAB_FILL_VARIABLE}: color-mix(in srgb, var(--dsh-chat-ux-glass-base, #0e1117) var(--dsh-chat-ux-glass-alpha, 70%), transparent);
-  }
 }
 
 `;

@@ -1,10 +1,12 @@
 /**
- * 输入框下方那个「上下文占用」的比例圆：从环改成实心饼，按占用取色阶，并沿一条折点在圆心的折线切一刀，
- * 已占用那一块沿角平分线推开一段，缺口就是它原来的位置
+ * 输入框下方「上下文占用」的比例圆：两种样式共用识别、色阶、数字轮与安装生命周期
+ *
+ * 原版渐变保留 dsh 原来的环，只把已占用弧的描边换成一条 SVG linearGradient；饼图把环换成实心饼，
+ * 并沿一条折点在圆心的折线切一刀，已占用那一块沿角平分线推开一段，缺口就是它原来的位置
  *
  * dsh 没给这个圆任何语义属性，也没把它做成座位，只能从结构上认；认不出就什么都不做，不会把别的元素改花
  *
- * 颜色仍归样式表：这里只把求值后的颜色读出来涂进图里，色标与插值在 context-meter-styles
+ * 颜色仍归样式表：饼图把求值后的颜色读出来涂进图里，色标与插值在 context-meter-styles
  */
 import {motion} from "../motion/scheduler"
 import type {MotionFrame, MotionScope} from "../motion/scheduler"
@@ -14,7 +16,8 @@ import {paintReel, releaseReel} from "../reel/reel-host"
 import {REEL_TAKEOVER_ATTRIBUTE} from "../reel/reel-styles"
 import {contextStopsForModel} from "./context-meter-tone"
 import {CONTEXT_MODEL_ATTRIBUTE, CONTEXT_TOKENS_ATTRIBUTE} from "./context-pressure-probe"
-import {CONTEXT_PIE_ATTRIBUTE, CONTEXT_REST_VAR} from "./context-meter-styles"
+import {CONTEXT_GRADIENT_ATTRIBUTE, CONTEXT_GRADIENT_VARIABLE, CONTEXT_PIE_ATTRIBUTE, CONTEXT_REST_VAR} from "./context-meter-styles"
+import type {ContextMeterStyle} from "../../settings/settings-scope"
 
 // 统计胶囊才带的座位 id 属性；带着它的子元素不归这一处管
 const STAT_ATTRIBUTE = "data-composer-stat"
@@ -82,6 +85,23 @@ export interface PieShape {
 // 扩张那一下用多久。与数字滚动同一个时长：两件事通常同时发生，一起收才像一件事
 const GROW_MS = 220
 
+// 原版环那段渐变描边用的 SVG 命名空间与定义节点上的标记
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg"
+const GRADIENT_DEFS_ATTRIBUTE = "data-dsh-chat-ux-context-gradient-defs"
+
+// 原版环的渐变从顶端到低端沿色阶铺开：绿、浅绿、黄、橙黄、橙红、红，取色仍归 RAMP_TONE_CSS 的七个共用色调
+const GRADIENT_STOPS = [
+    ["0%", "--dsh-chat-ux-tone-green"],
+    ["20%", "--dsh-chat-ux-tone-green-light"],
+    ["40%", "--dsh-chat-ux-tone-yellow"],
+    ["60%", "--dsh-chat-ux-tone-orange"],
+    ["80%", "--dsh-chat-ux-tone-red-orange"],
+    ["100%", "--dsh-chat-ux-tone-red"],
+] as const
+
+// 每一条原版环渐变一个 id，避免同一文档里多枚比例圆指向同一条定义
+let nextGradientId = 0
+
 // 一枚饼当前的状态
 interface PaintedPie {
     // 上一次画出来的读数；有一帧在跑时，这是那一帧的中间值
@@ -101,10 +121,22 @@ interface PaintedPie {
 const paintedPies = new WeakMap<Element, PaintedPie>()
 
 /**
- * 装上这一处
+ * 装上上下文占用的饼图样式
  * 返回的卸载函数断开观察，并把写过的标记、属性、数字滚动与内联样式撤干净
  */
 export function installContextMeterPie(): () => void {
+    return installContextMeter("pie")
+}
+
+/**
+ * 装上上下文占用的原版环加颜色渐变样式
+ * 返回的卸载函数断开观察，并把写过的标记、属性、数字滚动与内联样式撤干净
+ */
+export function installContextMeterGradient(): () => void {
+    return installContextMeter("gradient")
+}
+
+function installContextMeter(style: ContextMeterStyle): () => void {
     let dock: Element | null = null
     const motionScope = motion.createScope("context-pie", "decoration")
 
@@ -135,7 +167,7 @@ export function installContextMeterPie(): () => void {
         const usedTokens = Number(rawTokens)
         if (!Number.isFinite(usedTokens)) return
         const modelName = tokenProbe?.getAttribute(CONTEXT_MODEL_ATTRIBUTE) ?? null
-        paintContextMeter(only, motionScope, usedTokens, modelName)
+        paintContextMeter(only, motionScope, usedTokens, modelName, style)
     }
 
     paintDockChildren()
@@ -151,7 +183,7 @@ export function installContextMeterPie(): () => void {
     return () => {
         observer.disconnect()
         motionScope.dispose()
-        releasePieTakeover()
+        releaseContextMeterTakeover()
     }
 }
 
@@ -255,9 +287,11 @@ function round2(value: number): number {
  * 给读数挂上数字滚动、把饼画成按钮的背景图
  * 认不出来的候选什么都不做
  */
-function paintContextMeter(root: HTMLSpanElement, motionScope: MotionScope, usedTokens: number, modelName: string | null): void {
+function paintContextMeter(root: HTMLSpanElement, motionScope: MotionScope, usedTokens: number, modelName: string | null, style: ContextMeterStyle): void {
     const trigger = root.querySelector(TRIGGER_SELECTOR)
-    if (!(trigger instanceof HTMLElement) || trigger.querySelector("svg") === null) return
+    if (!(trigger instanceof HTMLElement)) return
+    const svg = trigger.querySelector<SVGSVGElement>("svg")
+    if (svg === null) return
     const reading = trigger.querySelector("span")
     if (!(reading instanceof HTMLElement)) return
     const text = reading.textContent?.trim() ?? ""
@@ -275,11 +309,53 @@ function paintContextMeter(root: HTMLSpanElement, motionScope: MotionScope, used
     // 数字滚动挂在那串读数的旁边（按钮上），不是它里面：那一截归 dsh 的 React 管，读数一变它会重设
     // textContent，塞在里面的节点会被一起清掉（见 reel-host）
     paintReel(trigger, reading, text)
+    if (style === "gradient") {
+        root.setAttribute(CONTEXT_GRADIENT_ATTRIBUTE, "")
+        if (!paintContextGradient(trigger, svg)) root.removeAttribute(CONTEXT_GRADIENT_ATTRIBUTE)
+        return
+    }
     // 先让开、再读色：让开与色阶都由这条属性开门，属性晚一步的话 getComputedStyle 读到的还是 dsh 给那颗
     // 按钮的默认文字色，饼会画成灰的，而且要等到下一次 DOM 变化才会重画
     root.setAttribute(CONTEXT_PIE_ATTRIBUTE, "")
     // 画不出来就把属性撤回去：原环还在，读者看到的是一个环，而不是环被藏起来、饼又没有的空格
     if (!startPieGrow(trigger, percent, reading, motionScope)) root.removeAttribute(CONTEXT_PIE_ATTRIBUTE)
+}
+
+/**
+ * 给原版环的已占用弧段换上颜色渐变：保留 dsh 自己那两个 circle 与 stroke-dasharray 几何，只往它的 svg
+ * 里塞一条 linearGradient，并把描边指过去
+ */
+function paintContextGradient(trigger: HTMLElement, svg: SVGSVGElement): boolean {
+    const fillCircle = svg.querySelector<SVGCircleElement>("circle[stroke-dasharray]")
+    if (fillCircle === null) return false
+    const ringRadius = Number(fillCircle.getAttribute("r") ?? "")
+    if (!Number.isFinite(ringRadius) || ringRadius <= 0) return false
+    const ringBox = svg.viewBox.baseVal
+    const ringCenterX = ringBox.x + ringBox.width / 2
+    const ringCenterY = ringBox.y + ringBox.height / 2
+    let defs = svg.querySelector<SVGDefsElement>("defs[" + GRADIENT_DEFS_ATTRIBUTE + "]")
+    let gradient: SVGLinearGradientElement | null = defs?.querySelector<SVGLinearGradientElement>("linearGradient") ?? null
+    if (defs === null || gradient === null) {
+        defs = document.createElementNS(SVG_NAMESPACE, "defs")
+        defs.setAttribute(GRADIENT_DEFS_ATTRIBUTE, "")
+        gradient = document.createElementNS(SVG_NAMESPACE, "linearGradient")
+        gradient.setAttribute("id", "dsh-chat-ux-context-gradient-" + String(++nextGradientId))
+        gradient.setAttribute("gradientUnits", "userSpaceOnUse")
+        gradient.setAttribute("x1", String(ringCenterX))
+        gradient.setAttribute("y1", String(ringCenterY - ringRadius))
+        gradient.setAttribute("x2", String(ringCenterX))
+        gradient.setAttribute("y2", String(ringCenterY + ringRadius))
+        for (const [offset, tone] of GRADIENT_STOPS) {
+            const stop = document.createElementNS(SVG_NAMESPACE, "stop")
+            stop.setAttribute("offset", offset)
+            stop.style.setProperty("stop-color", "var(" + tone + ")")
+            gradient.appendChild(stop)
+        }
+        defs.appendChild(gradient)
+        svg.insertBefore(defs, svg.firstChild)
+    }
+    trigger.style.setProperty(CONTEXT_GRADIENT_VARIABLE, "url(#" + (gradient.getAttribute("id") ?? "") + ")")
+    return true
 }
 
 /**
@@ -354,21 +430,26 @@ function reduceMotion(): boolean {
 }
 
 // 把写过的标记、色阶、数字滚动与内联样式撤干净，让原环原样回来
-function releasePieTakeover(): void {
-    for (const reading of document.querySelectorAll("[" + REEL_TAKEOVER_ATTRIBUTE + "]")) {
-        if (reading instanceof HTMLElement) releaseReel(reading)
-    }
-    for (const root of document.querySelectorAll("[" + CONTEXT_PIE_ATTRIBUTE + "]")) {
+function releaseContextMeterTakeover(): void {
+    const roots = document.querySelectorAll("[" + CONTEXT_PIE_ATTRIBUTE + "], [" + CONTEXT_GRADIENT_ATTRIBUTE + "]")
+    for (const root of roots) {
+        if (!(root instanceof HTMLElement)) continue
+        const trigger = root.querySelector(TRIGGER_SELECTOR)
+        if (trigger instanceof HTMLElement) {
+            paintedPies.delete(trigger)
+            const reading = trigger.querySelector<HTMLElement>(":scope > span")
+            if (reading !== null) releaseReel(reading, trigger)
+            trigger.removeAttribute(RAMP_SPAN_ATTRIBUTE)
+            trigger.style.removeProperty(RAMP_POSITION_VAR)
+            trigger.style.removeProperty("background-image")
+            trigger.style.removeProperty("background-repeat")
+            trigger.style.removeProperty("background-size")
+            trigger.style.removeProperty("background-origin")
+            trigger.style.removeProperty("background-position")
+        }
+        for (const defs of root.querySelectorAll("defs[" + GRADIENT_DEFS_ATTRIBUTE + "]")) defs.remove()
+        root.style.removeProperty(CONTEXT_GRADIENT_VARIABLE)
         root.removeAttribute(CONTEXT_PIE_ATTRIBUTE)
-    }
-    for (const trigger of document.querySelectorAll("[" + RAMP_SPAN_ATTRIBUTE + "]")) {
-        if (!(trigger instanceof HTMLElement)) continue
-        trigger.removeAttribute(RAMP_SPAN_ATTRIBUTE)
-        trigger.style.removeProperty(RAMP_POSITION_VAR)
-        trigger.style.removeProperty("background-image")
-        trigger.style.removeProperty("background-repeat")
-        trigger.style.removeProperty("background-size")
-        trigger.style.removeProperty("background-origin")
-        trigger.style.removeProperty("background-position")
+        root.removeAttribute(CONTEXT_GRADIENT_ATTRIBUTE)
     }
 }

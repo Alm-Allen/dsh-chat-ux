@@ -4,9 +4,9 @@
  * 位移、形状、颜色和字层必须共用一条时间轴：任何一条单独跑快，卡顿时右边缘都会越出消息列。
  * clip-path 与 background-color 上不了合成器；形状走壳的 scale，内容用反向 scale 抵消。
  *
- * 替身就是真卡片那一棵子树：克隆带着它自己的 class 与 `data-*`，dsh 与玻璃的规则照样命中，只补一层
+ * 替身就是真卡片那一棵子树：克隆带着它自己的 class 与 `data-*`，dsh 的规则照样命中，只补一层
  * 阶段属性（见 `STAGE_ATTRIBUTES`）让那几条以祖先为条件的规则也成立。真卡片在飞行期间整个藏着，
- * 所以替身不必退而求其次去画一份平替：底色、`::before` 上的玻璃与盒内阴影全都由克隆自己画。
+ * 所以替身不必退而求其次去画一份平替：底色与盒内阴影全都由克隆自己画。
  */
 
 /**
@@ -84,11 +84,11 @@ const TUNING_KEY = 'dsh-chat-ux:send-flight'
 let tuning: FlightTuning = DEFAULT_TUNING
 
 /**
- * 起手格那块底的**变量名**，不是色值：chat-ux 玻璃卡片落到实色之后的样子，深浅两档各一份。
+ * 起手格那块底的**变量名**，不是色值：发送替身起手格的底色，深浅两档各一份。
  *
  * 深浅两档写在样式表里（见 `send-flight-styles.ts` 的 `SLAB_FILL_VARIABLE` / `SLAB_SHEEN_VARIABLE`），由 dsh 自己的
  * `body[data-ds-dark-theme]` 切开。替身挂在 `ghostHost()` 也就是 `body` 下，变量直接继承得到，切主题
- * 时 CSS 自己重算——这里不读 DOM、不装观察器，也就不必为没开毛玻璃的页面准备兜底。
+ * 时 CSS 自己重算——这里不读 DOM、也不装观察器。
  *
  * **写变量名而不是色值的原因**在浅色里看不出来：挂上时 `opacity` 只有 `SLAB_HOLD_OPACITY`，读者看不见；
  * 起飞那一刻显形，同一帧 `tint` 还是全透明，屏幕上是整块底本身——底色要是浅白，深色模式下就是一道白闪。
@@ -96,21 +96,12 @@ let tuning: FlightTuning = DEFAULT_TUNING
 const SLAB_FILL_VAR = 'var(--dsh-chat-ux-slab-fill, rgba(247, 247, 250, 0.85))'
 
 /**
- * 玻璃两端那两片极淡的色，横着铺：左端偏蓝、右端偏紫，中间完全透明。同样只认变量。
+ * 起手格两端那两片极淡的色，横着铺：左端偏蓝、右端偏紫，中间完全透明。同样只认变量。
  *
- * 照抄 chat-ux 玻璃卡片 `::before` 上那条四停渐变。卡片又宽又扁，横向的两端色读起来就是它的「对角」，
+ * 这是一条四停渐变；卡片又宽又扁，横向的两端色读起来就是它的「对角」，
  * 少了这一层，起手格会是一块平涂的灰白。括号外那个兜底是空的：变量缺席时整层渐变作废，底还在。
  */
 const SLAB_SHEEN_VAR = 'var(--dsh-chat-ux-slab-sheen, none)'
-
-/**
- * 起手格为什么不做真玻璃。
- *
- * 替身这里要还三笔账：它**在动**，背后那片像素每帧都得重新采样；圆角动画每帧在主线程改值，整层的
- * 绘制记录跟着每帧重录，模糊也只能回到主线程；`none` 与 `blur()` 之间还不可插值，结尾只能硬切。
- * 350 ms 的一段飞行换来的是把整段动画从纯合成拖回逐帧 raster——读者其实来不及看那点模糊。
- * 所以用卡片自己那块玻璃的底色加它那几笔内阴影模拟，七八成像，主线程一点不碰。
- */
 
 /**
  * 色块挂着等回显时的不透明度。
@@ -193,7 +184,7 @@ export interface ComposerSnapshot {
     /**
      * 卡片的阴影，按「画在盒内」与「画在盒外」拆开。
      *
-     * 盒内那几笔（玻璃的三笔质感）由克隆自己画；盒外那些归壳外的光晕层——壳的 `overflow: hidden` 只裁得到
+     * 盒内那几笔阴影由克隆自己画；盒外那些归壳外的光晕层——壳的 `overflow: hidden` 只裁得到
      * 盒外那一半，两层各管一半，既齐又不叠。
      */
     readonly shadowInside: string
@@ -201,7 +192,7 @@ export interface ComposerSnapshot {
     /**
      * 卡片祖先链上的阶段属性（见 `STAGE_ATTRIBUTES`）。
      *
-     * 玻璃那几组选择器拿它当祖先条件，替身离开真实祖先链之后得自己把它补到一层上。
+     * 替身离开真实祖先链之后，得自己把阶段属性补到一层上。
      */
     readonly stage: readonly (readonly [string, string])[]
     /** 整张卡片的克隆：只摘掉插入符，底色与阴影留给它自己画，草稿区的高度钉死。 */
@@ -303,12 +294,8 @@ const TEXT_PROPERTIES = [
 const CARET_LAYER_SELECTOR = '[data-chat-ux-caret-layer]'
 
 /**
- * 卡片祖先链上的阶段属性。玻璃那几组选择器（见 `composer-glass-styles.ts`）把自己挂在
- * `[data-phase='active'] [data-composer-card]`、`[data-content-phase='active'] ...` 这样的条件上，
- * 替身离开真实祖先链之后就得自己补一层，否则克隆卡片交出底色之后背后什么都没有。
- *
- * 两个属性在 dsh 那里只跟自己的 class 配对（`.root[data-phase='active']`、`.embeddedBody[data-content-phase=...]`），
- * 所以单把属性补到替身的某一层上不会顺带命中 dsh 的规则，命中的只有本插件那几组玻璃。
+ * 卡片祖先链上的阶段属性。替身离开真实祖先链之后，把卡片此刻所处的阶段补到一层上，
+ * 让依赖祖先条件的规则也能命中。
  */
 const STAGE_ATTRIBUTES = ['data-phase', 'data-content-phase'] as const
 
@@ -436,7 +423,7 @@ export function snapshotComposer(input: HTMLElement, card: HTMLElement): Compose
         ['box-sizing', 'border-box'],
         ['transform', 'none'],
         ['float', 'none'],
-        // 底与阴影交给克隆自己：它带着卡片自己的 class 与 `data-*`，dsh 与玻璃那几套规则在它身上照常
+        // 底与阴影交给克隆自己：它带着卡片自己的 class 与 `data-*`，dsh 的规则在它身上照常
         // 命中——真卡片在飞行期间藏着，替身画的就是它本身，不必再凑一份实色底的平替。盒内那几笔写进行内，
         // 盒外那些留给光晕层（见 `halo`）。
         ['box-shadow', shadow.inside === '' ? 'none' : shadow.inside],
@@ -591,7 +578,7 @@ export function mountGhost(snapshot: ComposerSnapshot, origin: DOMRect): HoldFra
     halo.style.width = W0 + 'px'
     halo.style.height = H0 + 'px'
     halo.style.borderRadius = R0 + 'px'
-    // 只画盒外那一半：盒内那几笔（玻璃的三笔质感）长在克隆卡片自己身上，两层叠在同一处会加深。
+    // 只画盒外那一半：盒内那几笔阴影长在克隆卡片自己身上，两层叠在同一处会加深。
     halo.style.boxShadow = snapshot.shadowOutside
     const shell = document.createElement('div')
     shell.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0;will-change:transform'
@@ -608,11 +595,7 @@ export function mountGhost(snapshot: ComposerSnapshot, origin: DOMRect): HoldFra
     // 起手显式写一次圆角：动画还 pending 的那一两帧按 offset 0 画，慢机器上不写会先露一次方盒子。
     shell.style.borderRadius = R0 + 'px'
     shell.appendChild(scaler)
-    // 阶段层：display: contents 不生成盒子，只把真卡片祖先链上的阶段属性带进来。玻璃那几组
-    // [data-phase='active'] [data-composer-card]::before 因此在替身里也命中，克隆卡片于是自己画那份底
-    // ——半透明、背后模糊、三笔质感，与读者刚按过的那张卡片是同一个样子。
-    //
-    // 飞过消息列时也不会再透出下面滚过的字：玻璃把它们糊掉，没有玻璃时克隆的底本来就不透明。
+    // 阶段层：display: contents 不生成盒子，只把真卡片祖先链上的阶段属性带进来。
     const stage = document.createElement('div')
     stage.style.display = 'contents'
     for (const [name, value] of snapshot.stage) stage.setAttribute(name, value)

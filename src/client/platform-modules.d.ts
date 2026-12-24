@@ -41,6 +41,22 @@ declare module "@deepseek-ai/dsh-client-ui-primitives" {
     export function HoverCardGroup(props: {children: ReactNode}): ReactElement
     export function IconInfoOutlineRegular(props: IconProps): ReactElement
 
+    // 说明气泡：点击或悬停锚点后显示，openOnClick 让触屏也能读
+    export function Tooltip(props: {
+        label: ReactNode
+        side?: "top" | "right" | "bottom" | "left"
+        align?: "center" | "end"
+        delayMs?: number
+        focusDelayMs?: number
+        gap?: number
+        disabled?: boolean
+        portal?: boolean
+        maxWidth?: number
+        openOnClick?: boolean
+        onlyWhenClipped?: boolean
+        children: ReactElement
+    }): ReactElement
+
     // 分段控件的一段
     export interface SegmentedControlOption<Value extends string> {
         value: Value
@@ -59,6 +75,23 @@ declare module "@deepseek-ai/dsh-client-ui-primitives" {
         disabled?: boolean
         className?: string | undefined
     }): ReactElement
+
+    // 顶部分组切换：每项自带 id 与所控面板 id，面板由调用方渲染
+    export interface SegmentedTab<Value extends string = string> {
+        value: Value
+        label: ReactNode
+        id: string
+        panelId: string
+    }
+
+    export function SegmentedTabs<Value extends string>(props: {
+        items: readonly [SegmentedTab<Value>, ...SegmentedTab<Value>[]]
+        value: Value
+        onChange: (value: Value) => void
+        label: string
+        className?: string | undefined
+        size?: "sm" | "md" | undefined
+    }): ReactNode
 
     // 共享的 24px 可展开行外壳：思考行、工具行、过程组头都是它画的
     export interface DisclosureRowProps {

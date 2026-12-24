@@ -3,12 +3,24 @@ import test from "node:test"
 import {CONTEXT_STOPS, GPT_ASTRA_CONTEXT_STOPS, contextStopsForModel} from "../src/client/chat/context-meter/context-meter-tone.ts"
 import {rampPosition} from "../src/client/chat/ramp.ts"
 
-test("上下文占用色阶按 token 绝对量分段", () => {
-    assert.deepEqual([...CONTEXT_STOPS], [200_000, 240_000, 280_000, 320_000, 360_000, 400_000])
-    assert.deepEqual(rampPosition(199_999, CONTEXT_STOPS), {span: "low", mix: "0%"})
-    assert.deepEqual(rampPosition(200_000, CONTEXT_STOPS), {span: "0", mix: "0%"})
-    assert.deepEqual(rampPosition(300_000, CONTEXT_STOPS), {span: "2", mix: "50%"})
-    assert.deepEqual(rampPosition(400_000, CONTEXT_STOPS), {span: "high", mix: "0%"})
+test("上下文占用色阶按 token 绝对量分段：25K 起步，45K 封顶", () => {
+    assert.deepEqual([...CONTEXT_STOPS], [25_000, 28_333, 31_667, 35_000, 40_000, 45_000])
+    assert.deepEqual(rampPosition(24_999, CONTEXT_STOPS), {span: "low", mix: "0%"})
+    assert.deepEqual(rampPosition(25_000, CONTEXT_STOPS), {span: "0", mix: "0%"})
+    assert.deepEqual(rampPosition(30_000, CONTEXT_STOPS), {span: "1", mix: "50%"})
+    assert.deepEqual(rampPosition(35_000, CONTEXT_STOPS), {span: "3", mix: "0%"})
+    assert.deepEqual(rampPosition(40_000, CONTEXT_STOPS), {span: "4", mix: "0%"})
+    assert.deepEqual(rampPosition(45_000, CONTEXT_STOPS), {span: "high", mix: "0%"})
+})
+
+test("25K~35K 是绿到橙黄，35K~45K 是橙黄到红", () => {
+    // 25K 之前全绿；25K 到 35K 内一直落在色阶前半；35K 起进入后半；45K 起全红
+    assert.equal(rampPosition(24_000, CONTEXT_STOPS).span, "low")
+    assert.equal(rampPosition(25_000, CONTEXT_STOPS).span, "0")
+    assert.equal(rampPosition(34_999, CONTEXT_STOPS).span, "2")
+    assert.equal(rampPosition(35_000, CONTEXT_STOPS).span, "3")
+    assert.equal(rampPosition(44_999, CONTEXT_STOPS).span, "4")
+    assert.equal(rampPosition(45_000, CONTEXT_STOPS).span, "high")
 })
 
 test("旧百分比读数不再决定上下文占用的颜色", () => {
@@ -16,21 +28,20 @@ test("旧百分比读数不再决定上下文占用的颜色", () => {
     assert.equal(rampPosition(600_000, CONTEXT_STOPS).span, "high")
 })
 
-test("模型名包含 gpt.*?astra 时选 GPT Astra 专属色阶", () => {
+test("GPT Astra 与其他模型共用新色阶", () => {
     for (const modelName of ["gpt-6-astra", "GPT-6.3 Astra", "gpt-7-preview-astra"]) {
-        assert.equal(contextStopsForModel(modelName), GPT_ASTRA_CONTEXT_STOPS)
+        assert.equal(contextStopsForModel(modelName), CONTEXT_STOPS)
     }
     for (const modelName of ["gpt-6", "astra-gpt", "deepseek-v4-flash", ""]) {
         assert.equal(contextStopsForModel(modelName), CONTEXT_STOPS)
     }
     assert.equal(contextStopsForModel(undefined), CONTEXT_STOPS)
+    assert.equal(GPT_ASTRA_CONTEXT_STOPS, CONTEXT_STOPS)
 })
 
-test("GPT Astra 专属色阶在 150K 到 200K 到橙红、200K 到 272K 到红", () => {
-    assert.deepEqual([...GPT_ASTRA_CONTEXT_STOPS], [150_000, 162_500, 175_000, 187_500, 200_000, 272_000])
-    assert.deepEqual(rampPosition(149_999, GPT_ASTRA_CONTEXT_STOPS), {span: "low", mix: "0%"})
-    assert.deepEqual(rampPosition(150_000, GPT_ASTRA_CONTEXT_STOPS), {span: "0", mix: "0%"})
-    assert.deepEqual(rampPosition(200_000, GPT_ASTRA_CONTEXT_STOPS), {span: "4", mix: "0%"})
-    assert.deepEqual(rampPosition(236_000, GPT_ASTRA_CONTEXT_STOPS), {span: "4", mix: "50%"})
-    assert.deepEqual(rampPosition(272_000, GPT_ASTRA_CONTEXT_STOPS), {span: "high", mix: "0%"})
+test("GPT Astra 专属色阶并入后仍按 25K~45K 分段", () => {
+    assert.deepEqual([...GPT_ASTRA_CONTEXT_STOPS], [...CONTEXT_STOPS])
+    assert.deepEqual(rampPosition(24_999, GPT_ASTRA_CONTEXT_STOPS), {span: "low", mix: "0%"})
+    assert.deepEqual(rampPosition(35_000, GPT_ASTRA_CONTEXT_STOPS), {span: "3", mix: "0%"})
+    assert.deepEqual(rampPosition(45_000, GPT_ASTRA_CONTEXT_STOPS), {span: "high", mix: "0%"})
 })

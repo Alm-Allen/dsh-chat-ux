@@ -141,17 +141,16 @@ export function CacheHitPill({useProjection, t}: CacheHitPillProps): ReactElemen
     const hit = hitReading(tokenUsage.cacheReadTokens, billedInput)
     const icon = <IconDatabaseOutlineRegular/>
     const hitLabel = t("message.turnUsage.cacheHit")
-    // 「缓存命中」这几个字与后面那串读数是一组，色阶就挂在这一组上，名字与读数因此同色
-    // 数字滚动那一截自己不带颜色，从这一组继承
+    // 色阶只挂在数字和百分号上，「缓存命中」保留胶囊自己的文字色
+    // 数字滚动那一截自己不带颜色，从这一层继承
     const reading = hit === null ? null : (
         <span
             className={CACHE_HIT_READING_CLASS}
             {...{[RAMP_SPAN_ATTRIBUTE]: hit.tone.span}}
             style={{[RAMP_POSITION_VAR]: hit.tone.mix} as CSSProperties}
         >
-			{hitLabel}{" "}
             <DigitReel text={hit.text} rolling={rolling} spoken/>
-		</span>
+        </span>
     )
 
     if (usageMode === "compact") {
@@ -160,7 +159,7 @@ export function CacheHitPill({useProjection, t}: CacheHitPillProps): ReactElemen
             <span className={CACHE_HIT_ANCHOR_CLASS} data-composer-stat={USAGE_STAT_ID}>
 				<span className={CACHE_HIT_PILL_CLASS}>
 					{icon}
-                    <span className={CACHE_HIT_LABEL_CLASS}>{reading}</span>
+                    <span className={CACHE_HIT_LABEL_CLASS}>{hitLabel}{" "}{reading}</span>
 				</span>
 			</span>
         )
@@ -186,6 +185,7 @@ export function CacheHitPill({useProjection, t}: CacheHitPillProps): ReactElemen
                     {reading !== null && (
                         <>
                             <span className={CACHE_HIT_SEP_CLASS} aria-hidden>·</span>
+                            {hitLabel}{" "}
                             {reading}
                         </>
                     )}

@@ -1,17 +1,14 @@
 /**
- * 上下文占用的两套六档色标，按上下文占用量（token）取色
+ * 上下文占用的六档色标，按上下文占用量（token）取色
  *
- * 200K 绿、240K 浅绿、280K 黄、320K 橙黄、360K 橙红、400K 红；低于 200K 一律绿，400K 及以后一律红。
- * 与 context-meter-styles.ts 的六段一一对应，不受模型上下文窗口大小影响。
+ * 25K 绿、28.3K 浅绿、31.7K 黄、35K 橙黄、40K 橙红、45K 红；低于 25K 一律绿，45K 及以后一律红。
+ * 其中 25K~35K 是绿到橙黄的渐变，35K~45K 是橙黄到红的渐变。六档与 context-meter-styles.ts 一一对应。
+ * 早期 GPT Astra 的专属色标已并入同一套 25K~45K 色阶，所有模型同口径。
  */
-export const CONTEXT_STOPS = [200_000, 240_000, 280_000, 320_000, 360_000, 400_000] as const
+export const CONTEXT_STOPS = [25_000, 28_333, 31_667, 35_000, 40_000, 45_000] as const
 
-/**
- * GPT Astra 系列的专属色标：150K 绿、162.5K 浅绿、175K 黄、187.5K 橙黄、200K 橙红、272K 红
- *
- * 150K 到 200K 把整套绿到橙红的过渡铺开，200K 到 272K 从橙红收束到红；低于 150K 一律绿。
- */
-export const GPT_ASTRA_CONTEXT_STOPS = [150_000, 162_500, 175_000, 187_500, 200_000, 272_000] as const
+// 保留旧导出名给调用方兼容；模型专属色标现在与通用色标相同
+export const GPT_ASTRA_CONTEXT_STOPS = CONTEXT_STOPS
 
 export function contextStopsForModel(modelName: string | null | undefined): readonly number[] {
     if (modelName != null && /gpt.*?astra/i.test(modelName)) return GPT_ASTRA_CONTEXT_STOPS

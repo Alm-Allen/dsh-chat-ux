@@ -12,11 +12,7 @@ export const DEFAULT_AUTO_FOLD = true;
 export const DEFAULT_CARET_MOTION = "typing";
 // 命中率读数变化时，变了的那一位原地滚到新值。默认开着：读数只在每次模型结算时才变，一天也滚不了几次
 export const DEFAULT_HIT_REEL = true;
-// 上下文占用那圈环换成按占用取色的实心饼图，已占用那一角沿折线切开、推开一点。默认开着，
-// 关掉时这一处整块不装，看到的就是 dsh 原来的环
-export const DEFAULT_CONTEXT_PIE = true;
-// 输入框整块半透明、背后模糊。默认开着，关掉时前端不往 body 上挂属性，那一整张规则表一条都不命中
-export const DEFAULT_COMPOSER_GLASS = true;
+export const DEFAULT_CONTEXT_METER_STYLE = "gradient";
 // 文件变更行的 +n -m 在准备态就跟着参数流长出来。默认开着。
 // 它只在直接调用的 write、edit 与 apply_patch 上有意义：run_code 里派发的子调用没有准备态，参数由程序在运行时一次给齐
 export const DEFAULT_LIVE_DIFF = true;
@@ -30,8 +26,7 @@ export const Config = Schema.object({
     autoFold: Schema.boolean().default(DEFAULT_AUTO_FOLD).volatile(),
     caretMotion: Schema.union(["off", "move", "typing"]).default(DEFAULT_CARET_MOTION).volatile(),
     hitReel: Schema.boolean().default(DEFAULT_HIT_REEL).volatile(),
-    contextPie: Schema.boolean().default(DEFAULT_CONTEXT_PIE).volatile(),
-    composerGlass: Schema.boolean().default(DEFAULT_COMPOSER_GLASS).volatile(),
+    contextMeterStyle: Schema.union(["gradient", "pie"]).default(DEFAULT_CONTEXT_METER_STYLE).volatile(),
     liveDiff: Schema.boolean().default(DEFAULT_LIVE_DIFF).volatile(),
     followOnAppear: Schema.boolean().default(DEFAULT_FOLLOW_ON_APPEAR).volatile(),
     sendFlight: Schema.boolean().default(DEFAULT_SEND_FLIGHT).volatile(),

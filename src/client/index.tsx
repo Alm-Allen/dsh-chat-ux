@@ -5,7 +5,7 @@
  * scripts/wrap-client.cjs 生成，后者把 CommonJS 产物包成客户端模块加载器要求的那个单文件 bundle。
  *
  * 读者看得见的一切都归这一半：聊天区样式表、思考行、过程组与程序行的自动开合、程序行数量的蓝色与数字跳动、
- * 折叠过渡、插入符位移过渡、输入框玻璃、输出跟随、token 淡入、轨迹视图里收掉输入区、工作步骤展示的默认档位，
+ * 折叠过渡、插入符位移过渡、输出跟随、token 淡入、轨迹视图里收掉输入区、工作步骤展示的默认档位，
  * 以及插件管理页的配置卡片。
  * 它还读 dsh-chat-ux 这一行的共享 config form，这一页上改的值就是这样到达效果里的，不用刷新
  */
@@ -13,9 +13,7 @@ import type {Context as ClientContext} from "@deepseek-ai/cordis"
 import {installCaretMotion} from "./chat/caret/caret-motion"
 import type {CaretMotionMode} from "./chat/caret/caret-motion"
 import {installCacheHitPill} from "./chat/cache-hit/cache-hit-pill"
-import {installComposerGlass} from "./chat/composer-glass/composer-glass"
-import {GLASS_ATTRIBUTE} from "./chat/composer-glass/composer-glass-styles"
-import {installContextMeterPie} from "./chat/context-meter/context-meter-pie"
+import {installContextMeterGradient, installContextMeterPie} from "./chat/context-meter/context-meter-pie"
 import {installContextPressureProbe} from "./chat/context-meter/context-pressure-probe"
 import {installFileMutationRow} from "./chat/file-mutation/file-mutation-row"
 import {installProgramCountReel} from "./chat/program-count/program-count-reel"
@@ -32,11 +30,10 @@ import {installReasoningFold} from "./chat/fold/reasoning-fold"
 import {installSendFlight} from "./chat/send-flight/send-flight"
 import {ChatUxConfigCard} from "./settings/settings-card"
 import {
-    DEFAULT_AUTO_FOLD, DEFAULT_CARET_MOTION, DEFAULT_COMPOSER_GLASS,
-    DEFAULT_CONTEXT_PIE, DEFAULT_FOLLOW_ON_APPEAR, DEFAULT_LIVE_DIFF,
-    DEFAULT_SEND_FLIGHT,
+    DEFAULT_AUTO_FOLD, DEFAULT_CARET_MOTION, DEFAULT_CONTEXT_METER_STYLE,
+    DEFAULT_FOLLOW_ON_APPEAR, DEFAULT_LIVE_DIFF, DEFAULT_SEND_FLIGHT,
 } from "./settings/settings-scope"
-import type {ChatUxSection, ConfigForm, LocaleLike} from "./settings/settings-scope"
+import type {ChatUxSection, ConfigForm, ContextMeterStyle, LocaleLike} from "./settings/settings-scope"
 import {applyTranscriptViewDefault} from "./settings/transcript-default"
 import {ALL_CSS, STYLE_ID} from "./styles"
 import {installTimelineSection} from "./chat/timeline/timeline-section"
@@ -82,8 +79,7 @@ export function apply(ctx: ClientContext): void {
     const settings: ChatUxSettings = {
         autoFold: DEFAULT_AUTO_FOLD,
         caret: DEFAULT_CARET_MOTION,
-        pie: DEFAULT_CONTEXT_PIE,
-        glass: DEFAULT_COMPOSER_GLASS,
+        contextMeterStyle: DEFAULT_CONTEXT_METER_STYLE,
         liveDiff: DEFAULT_LIVE_DIFF,
         followOn: DEFAULT_FOLLOW_ON_APPEAR,
         sendFlight: DEFAULT_SEND_FLIGHT,
@@ -93,17 +89,15 @@ export function apply(ctx: ClientContext): void {
     // （卡片上保存完不必刷新页面），插件卸下时也要把写过的东西撤干净。所以订阅由这里拿着，syncSettings 是唯一的入口
     const caret = installCaretMotion(() => settings.caret)
     // 上下文占用那个圆也归这一处：dsh 画的是环、也没有档位色。它不是座位（InputBar 直接渲染的那一个），
-    // 接不过来，所以从 DOM 上认它，只写读数与档位，形状与颜色由样式表接。
-    // 开关关掉时整块卸下：写过的属性、内联样式与数字滚动一起撤干净，读者看到的是 dsh 原来那圈环
-    let pieDispose: (() => void) | null = null
-    const syncPie = (): void => {
-        if (!settings.pie) {
-            pieDispose?.()
-            pieDispose = null
-            return
-        }
-        if (pieDispose !== null) return
-        pieDispose = installContextMeterPie()
+    // 接不过来，所以从 DOM 上认它。原版环加颜色渐变与实心饼图各有一套安装，切换样式时先卸旧的再装新的。
+    let contextMeterDispose: (() => void) | null = null
+    let mountedContextMeterStyle: ContextMeterStyle | null = null
+    const syncContextMeter = (): void => {
+        const nextStyle = settings.contextMeterStyle
+        if (contextMeterDispose !== null && mountedContextMeterStyle === nextStyle) return
+        contextMeterDispose?.()
+        contextMeterDispose = nextStyle === "pie" ? installContextMeterPie() : installContextMeterGradient()
+        mountedContextMeterStyle = nextStyle
     }
     // 自动开合是装了才有的三块（思考行、过程组、程序行）：开关关掉时三块都卸下，页面上一次都不动手。
     // 设置一改就得重新落，所以那一次的卸载函数由这里拿着，syncSettings 是唯一的入口
@@ -131,20 +125,6 @@ export function apply(ctx: ClientContext): void {
             program.dispose()
         }
     }
-    // 输入框玻璃：属性在，样式表里那一整块才命中，量卡片位置的那个观察者也只有这时候才装。
-    // 关掉时两样一起撤，观察者不跑，属性也摘掉
-    let glassDispose: (() => void) | null = null
-    const syncGlass = (): void => {
-        if (!settings.glass) {
-            glassDispose?.()
-            glassDispose = null
-            document.body.removeAttribute(GLASS_ATTRIBUTE)
-            return
-        }
-        document.body.setAttribute(GLASS_ATTRIBUTE, "")
-        if (glassDispose !== null) return
-        glassDispose = installComposerGlass()
-    }
 
     let followHandle: CallAppearFollowHandle | null = null
     const syncFollow = (): void => {
@@ -160,14 +140,12 @@ export function apply(ctx: ClientContext): void {
         const value = scope.getSnapshot().value
         settings.autoFold = value?.autoFold ?? DEFAULT_AUTO_FOLD
         settings.caret = value?.caretMotion ?? DEFAULT_CARET_MOTION
-        settings.pie = value?.contextPie ?? DEFAULT_CONTEXT_PIE
-        settings.glass = value?.composerGlass ?? DEFAULT_COMPOSER_GLASS
+        settings.contextMeterStyle = value?.contextMeterStyle ?? DEFAULT_CONTEXT_METER_STYLE
         settings.liveDiff = value?.liveDiff ?? DEFAULT_LIVE_DIFF
         settings.followOn = value?.followOnAppear ?? DEFAULT_FOLLOW_ON_APPEAR
         settings.sendFlight = value?.sendFlight ?? DEFAULT_SEND_FLIGHT
-        syncGlass()
         caret.resync()
-        syncPie()
+        syncContextMeter()
         syncAutoFold()
         syncFollow()
     }
@@ -179,17 +157,6 @@ export function apply(ctx: ClientContext): void {
         "dsh-chat-ux: settings mirror",
     )
     ctx.effect(() => caret.dispose, "dsh-chat-ux: caret motion")
-    ctx.effect(
-        () => {
-            syncGlass()
-            return () => {
-                glassDispose?.()
-                glassDispose = null
-                document.body.removeAttribute(GLASS_ATTRIBUTE)
-            }
-        },
-        "dsh-chat-ux: composer glass",
-    )
 
     // dsh 自己按客户端给「工作步骤展示」的默认值：桌面端「标准」、网页端「详细」。这个插件的过程组行为
     // 是照着「标准」与「简洁」两档做的，所以网页端在读者没自己选过时补一次「标准」；读者选过之后一次都不再动手
@@ -240,7 +207,7 @@ export function apply(ctx: ClientContext): void {
     // 与 order、更低的 priority 接管它（内置是默认的 0），换成恒取一位小数、按四档取色的那一枚；
     // 档位读的是 dsh 自己那份 ui-chat 表单，读者的「简洁」与「详细」照旧生效
     installCacheHitPill(services.slots, services.configForms)
-    // 上下文占用饼按 token 绝对量着色，但 dsh 只把百分比放在 DOM 里；补一个不显示的会话座位读 contextPressure
+    // 上下文占用按 token 绝对量着色，但 dsh 只把百分比放在 DOM 里；补一个不显示的会话座位读 contextPressure
     installContextPressureProbe(services.slots)
     installTimelineSection(services.slots, services.configForms, () => services.reflect.get("locale") as LocaleLike | undefined)
     installReportSection(services.slots, () => services.reflect.get("sidebarRight") as TimelineSidebar | undefined,
@@ -249,13 +216,13 @@ export function apply(ctx: ClientContext): void {
 
     ctx.effect(
         () => {
-            syncPie()
+            syncContextMeter()
             return () => {
-                pieDispose?.()
-                pieDispose = null
+                contextMeterDispose?.()
+                contextMeterDispose = null
             }
         },
-        "dsh-chat-ux: context meter pie",
+        "dsh-chat-ux: context meter",
     )
 
     // 插件管理页把 plugins.bundle.config 声明成它自己 main 注册的子项，所以那一页在的时候这个座位就在。
@@ -282,10 +249,8 @@ interface ChatUxSettings {
     // 插入符动效的档位
     caret: CaretMotionMode
 
-    // 上下文占用那圈环是否换成实心饼图，改一次就得重落一次（装或卸）
-    pie: boolean
-    // 输入框玻璃开着没有。它是 body 上的一层常驻状态，改一次就得重落一次
-    glass: boolean
+    // 上下文占用的显示样式，改一次就得换一套安装
+    contextMeterStyle: ContextMeterStyle
     // 文件变更行的 +n -m 是否在准备态就长出来，那一行在渲染期现读它
     liveDiff: boolean
     // 工具调用与思考行出现时是否补一次底，改一次就得重落一次（装或卸）
