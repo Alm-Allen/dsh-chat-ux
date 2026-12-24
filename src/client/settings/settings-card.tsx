@@ -105,7 +105,7 @@ const ZH_COPY: Copy = {
     contextMeterLabel: "上下文占用样式",
     contextMeterHint: "上下文占用的显示样式，可选原版渐变或饼图。",
     contextMeterDetail:
-        "输入框下方那圈上下文占用保留 dsh 原版环的样子，已占用的那一段带一条颜色渐变；"
+        "输入框下方那圈上下文占用保留 dsh 原版环的样子，已占用的那一段整段同色并随上下文占用量变化；"
         + "也可以换成按占用量取色的实心饼图，已占用那一角沿折线切开、推开一点。",
     contextMeterGradient: "原版渐变",
     contextMeterPie: "饼图",
@@ -160,8 +160,8 @@ const EN_COPY: Copy = {
     contextMeterLabel: "Context meter style",
     contextMeterHint: "How context occupancy is shown below the composer.",
     contextMeterDetail:
-        "The context ring under the composer keeps dsh's original shape, with a colour gradient on the occupied "
-        + "arc; or switch to a solid pie that takes its colour from how full the context is and lifts the cut "
+        "The context ring under the composer keeps dsh's original shape, with the whole occupied arc in one colour "
+        + "that changes with context usage; or switch to a solid pie that takes its colour from how full the context is and lifts the cut "
         + "slice away from the plate.",
     contextMeterGradient: "Original gradient",
     contextMeterPie: "Pie",

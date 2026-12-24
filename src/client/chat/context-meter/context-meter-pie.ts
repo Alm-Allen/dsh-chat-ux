@@ -1,7 +1,7 @@
 /**
  * 输入框下方「上下文占用」的比例圆：两种样式共用识别、色阶、数字轮与安装生命周期
  *
- * 原版渐变保留 dsh 原来的环，只把已占用弧的描边换成一条 SVG linearGradient；饼图把环换成实心饼，
+ * 原版渐变保留 dsh 原来的环，已用弧段的描边统一用占用色阶的当前颜色；饼图把环换成实心饼，
  * 并沿一条折点在圆心的折线切一刀，已占用那一块沿角平分线推开一段，缺口就是它原来的位置
  *
  * dsh 没给这个圆任何语义属性，也没把它做成座位，只能从结构上认；认不出就什么都不做，不会把别的元素改花
@@ -16,7 +16,7 @@ import {paintReel, releaseReel} from "../reel/reel-host"
 import {REEL_TAKEOVER_ATTRIBUTE} from "../reel/reel-styles"
 import {contextStopsForModel} from "./context-meter-tone"
 import {CONTEXT_MODEL_ATTRIBUTE, CONTEXT_TOKENS_ATTRIBUTE} from "./context-pressure-probe"
-import {CONTEXT_GRADIENT_ATTRIBUTE, CONTEXT_GRADIENT_VARIABLE, CONTEXT_PIE_ATTRIBUTE, CONTEXT_REST_VAR} from "./context-meter-styles"
+import {CONTEXT_GRADIENT_ATTRIBUTE, CONTEXT_PIE_ATTRIBUTE, CONTEXT_REST_VAR} from "./context-meter-styles"
 import type {ContextMeterStyle} from "../../settings/settings-scope"
 
 // 统计胶囊才带的座位 id 属性；带着它的子元素不归这一处管
@@ -84,23 +84,6 @@ export interface PieShape {
 
 // 扩张那一下用多久。与数字滚动同一个时长：两件事通常同时发生，一起收才像一件事
 const GROW_MS = 220
-
-// 原版环那段渐变描边用的 SVG 命名空间与定义节点上的标记
-const SVG_NAMESPACE = "http://www.w3.org/2000/svg"
-const GRADIENT_DEFS_ATTRIBUTE = "data-dsh-chat-ux-context-gradient-defs"
-
-// 原版环的渐变从顶端到低端沿色阶铺开：绿、浅绿、黄、橙黄、橙红、红，取色仍归 RAMP_TONE_CSS 的七个共用色调
-const GRADIENT_STOPS = [
-    ["0%", "--dsh-chat-ux-tone-green"],
-    ["20%", "--dsh-chat-ux-tone-green-light"],
-    ["40%", "--dsh-chat-ux-tone-yellow"],
-    ["60%", "--dsh-chat-ux-tone-orange"],
-    ["80%", "--dsh-chat-ux-tone-red-orange"],
-    ["100%", "--dsh-chat-ux-tone-red"],
-] as const
-
-// 每一条原版环渐变一个 id，避免同一文档里多枚比例圆指向同一条定义
-let nextGradientId = 0
 
 // 一枚饼当前的状态
 interface PaintedPie {
@@ -311,7 +294,7 @@ function paintContextMeter(root: HTMLSpanElement, motionScope: MotionScope, used
     paintReel(trigger, reading, text)
     if (style === "gradient") {
         root.setAttribute(CONTEXT_GRADIENT_ATTRIBUTE, "")
-        if (!paintContextGradient(trigger, svg)) root.removeAttribute(CONTEXT_GRADIENT_ATTRIBUTE)
+        if (svg.querySelector("circle[stroke-dasharray]") === null) root.removeAttribute(CONTEXT_GRADIENT_ATTRIBUTE)
         return
     }
     // 先让开、再读色：让开与色阶都由这条属性开门，属性晚一步的话 getComputedStyle 读到的还是 dsh 给那颗
@@ -319,43 +302,6 @@ function paintContextMeter(root: HTMLSpanElement, motionScope: MotionScope, used
     root.setAttribute(CONTEXT_PIE_ATTRIBUTE, "")
     // 画不出来就把属性撤回去：原环还在，读者看到的是一个环，而不是环被藏起来、饼又没有的空格
     if (!startPieGrow(trigger, percent, reading, motionScope)) root.removeAttribute(CONTEXT_PIE_ATTRIBUTE)
-}
-
-/**
- * 给原版环的已占用弧段换上颜色渐变：保留 dsh 自己那两个 circle 与 stroke-dasharray 几何，只往它的 svg
- * 里塞一条 linearGradient，并把描边指过去
- */
-function paintContextGradient(trigger: HTMLElement, svg: SVGSVGElement): boolean {
-    const fillCircle = svg.querySelector<SVGCircleElement>("circle[stroke-dasharray]")
-    if (fillCircle === null) return false
-    const ringRadius = Number(fillCircle.getAttribute("r") ?? "")
-    if (!Number.isFinite(ringRadius) || ringRadius <= 0) return false
-    const ringBox = svg.viewBox.baseVal
-    const ringCenterX = ringBox.x + ringBox.width / 2
-    const ringCenterY = ringBox.y + ringBox.height / 2
-    let defs = svg.querySelector<SVGDefsElement>("defs[" + GRADIENT_DEFS_ATTRIBUTE + "]")
-    let gradient: SVGLinearGradientElement | null = defs?.querySelector<SVGLinearGradientElement>("linearGradient") ?? null
-    if (defs === null || gradient === null) {
-        defs = document.createElementNS(SVG_NAMESPACE, "defs")
-        defs.setAttribute(GRADIENT_DEFS_ATTRIBUTE, "")
-        gradient = document.createElementNS(SVG_NAMESPACE, "linearGradient")
-        gradient.setAttribute("id", "dsh-chat-ux-context-gradient-" + String(++nextGradientId))
-        gradient.setAttribute("gradientUnits", "userSpaceOnUse")
-        gradient.setAttribute("x1", String(ringCenterX))
-        gradient.setAttribute("y1", String(ringCenterY - ringRadius))
-        gradient.setAttribute("x2", String(ringCenterX))
-        gradient.setAttribute("y2", String(ringCenterY + ringRadius))
-        for (const [offset, tone] of GRADIENT_STOPS) {
-            const stop = document.createElementNS(SVG_NAMESPACE, "stop")
-            stop.setAttribute("offset", offset)
-            stop.style.setProperty("stop-color", "var(" + tone + ")")
-            gradient.appendChild(stop)
-        }
-        defs.appendChild(gradient)
-        svg.insertBefore(defs, svg.firstChild)
-    }
-    trigger.style.setProperty(CONTEXT_GRADIENT_VARIABLE, "url(#" + (gradient.getAttribute("id") ?? "") + ")")
-    return true
 }
 
 /**
@@ -447,8 +393,6 @@ function releaseContextMeterTakeover(): void {
             trigger.style.removeProperty("background-origin")
             trigger.style.removeProperty("background-position")
         }
-        for (const defs of root.querySelectorAll("defs[" + GRADIENT_DEFS_ATTRIBUTE + "]")) defs.remove()
-        root.style.removeProperty(CONTEXT_GRADIENT_VARIABLE)
         root.removeAttribute(CONTEXT_PIE_ATTRIBUTE)
         root.removeAttribute(CONTEXT_GRADIENT_ATTRIBUTE)
     }

@@ -1534,7 +1534,7 @@ button.${exports.CACHE_HIT_PILL_CLASS}[aria-expanded='true'] {
  * 色值不在这里，留在各自的样式表里（命中率那六个色标、上下文占用那六个色标），这一侧只算落在哪一段、
  * 段内位置多少，锚点之间的插值交给 CSS 的 color-mix(in oklch, …)。
  * 两处共用它，是因为要的是同一件事：在一个区间里连续取色，两头各自恒定；命中率到 99.0 就绿，
- * 上下文占用按 token 绝对量到 45K 就红
+ * 上下文占用按 token 绝对量到 450K 就红
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.RAMP_TONE_CSS = exports.RAMP_SPAN_HIGH = exports.RAMP_SPAN_LOW = exports.RAMP_POSITION_VAR = exports.RAMP_SPAN_ATTRIBUTE = void 0;
@@ -1825,7 +1825,7 @@ exports.pieImage = pieImage;
 /**
  * 输入框下方「上下文占用」的比例圆：两种样式共用识别、色阶、数字轮与安装生命周期
  *
- * 原版渐变保留 dsh 原来的环，只把已占用弧的描边换成一条 SVG linearGradient；饼图把环换成实心饼，
+ * 原版渐变保留 dsh 原来的环，已用弧段的描边统一用占用色阶的当前颜色；饼图把环换成实心饼，
  * 并沿一条折点在圆心的折线切一刀，已占用那一块沿角平分线推开一段，缺口就是它原来的位置
  *
  * dsh 没给这个圆任何语义属性，也没把它做成座位，只能从结构上认；认不出就什么都不做，不会把别的元素改花
@@ -1883,20 +1883,6 @@ const FULL_TURN = Math.PI * 2;
 const PATH_PRECISION = 100;
 // 扩张那一下用多久。与数字滚动同一个时长：两件事通常同时发生，一起收才像一件事
 const GROW_MS = 220;
-// 原版环那段渐变描边用的 SVG 命名空间与定义节点上的标记
-const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
-const GRADIENT_DEFS_ATTRIBUTE = "data-dsh-chat-ux-context-gradient-defs";
-// 原版环的渐变从顶端到低端沿色阶铺开：绿、浅绿、黄、橙黄、橙红、红，取色仍归 RAMP_TONE_CSS 的七个共用色调
-const GRADIENT_STOPS = [
-    ["0%", "--dsh-chat-ux-tone-green"],
-    ["20%", "--dsh-chat-ux-tone-green-light"],
-    ["40%", "--dsh-chat-ux-tone-yellow"],
-    ["60%", "--dsh-chat-ux-tone-orange"],
-    ["80%", "--dsh-chat-ux-tone-red-orange"],
-    ["100%", "--dsh-chat-ux-tone-red"],
-];
-// 每一条原版环渐变一个 id，避免同一文档里多枚比例圆指向同一条定义
-let nextGradientId = 0;
 // 每一枚饼当前的状态；键是那颗按钮
 const paintedPies = new WeakMap();
 /**
@@ -2089,7 +2075,7 @@ function paintContextMeter(root, motionScope, usedTokens, modelName, style) {
     (0, reel_host_1.paintReel)(trigger, reading, text);
     if (style === "gradient") {
         root.setAttribute(context_meter_styles_1.CONTEXT_GRADIENT_ATTRIBUTE, "");
-        if (!paintContextGradient(trigger, svg))
+        if (svg.querySelector("circle[stroke-dasharray]") === null)
             root.removeAttribute(context_meter_styles_1.CONTEXT_GRADIENT_ATTRIBUTE);
         return;
     }
@@ -2099,44 +2085,6 @@ function paintContextMeter(root, motionScope, usedTokens, modelName, style) {
     // 画不出来就把属性撤回去：原环还在，读者看到的是一个环，而不是环被藏起来、饼又没有的空格
     if (!startPieGrow(trigger, percent, reading, motionScope))
         root.removeAttribute(context_meter_styles_1.CONTEXT_PIE_ATTRIBUTE);
-}
-/**
- * 给原版环的已占用弧段换上颜色渐变：保留 dsh 自己那两个 circle 与 stroke-dasharray 几何，只往它的 svg
- * 里塞一条 linearGradient，并把描边指过去
- */
-function paintContextGradient(trigger, svg) {
-    const fillCircle = svg.querySelector("circle[stroke-dasharray]");
-    if (fillCircle === null)
-        return false;
-    const ringRadius = Number(fillCircle.getAttribute("r") ?? "");
-    if (!Number.isFinite(ringRadius) || ringRadius <= 0)
-        return false;
-    const ringBox = svg.viewBox.baseVal;
-    const ringCenterX = ringBox.x + ringBox.width / 2;
-    const ringCenterY = ringBox.y + ringBox.height / 2;
-    let defs = svg.querySelector("defs[" + GRADIENT_DEFS_ATTRIBUTE + "]");
-    let gradient = defs?.querySelector("linearGradient") ?? null;
-    if (defs === null || gradient === null) {
-        defs = document.createElementNS(SVG_NAMESPACE, "defs");
-        defs.setAttribute(GRADIENT_DEFS_ATTRIBUTE, "");
-        gradient = document.createElementNS(SVG_NAMESPACE, "linearGradient");
-        gradient.setAttribute("id", "dsh-chat-ux-context-gradient-" + String(++nextGradientId));
-        gradient.setAttribute("gradientUnits", "userSpaceOnUse");
-        gradient.setAttribute("x1", String(ringCenterX));
-        gradient.setAttribute("y1", String(ringCenterY - ringRadius));
-        gradient.setAttribute("x2", String(ringCenterX));
-        gradient.setAttribute("y2", String(ringCenterY + ringRadius));
-        for (const [offset, tone] of GRADIENT_STOPS) {
-            const stop = document.createElementNS(SVG_NAMESPACE, "stop");
-            stop.setAttribute("offset", offset);
-            stop.style.setProperty("stop-color", "var(" + tone + ")");
-            gradient.appendChild(stop);
-        }
-        defs.appendChild(gradient);
-        svg.insertBefore(defs, svg.firstChild);
-    }
-    trigger.style.setProperty(context_meter_styles_1.CONTEXT_GRADIENT_VARIABLE, "url(#" + (gradient.getAttribute("id") ?? "") + ")");
-    return true;
 }
 /**
  * 把读数对应的那张图画进那颗按钮，落在原来那枚图标所占据的那一格上
@@ -2227,9 +2175,6 @@ function releaseContextMeterTakeover() {
             trigger.style.removeProperty("background-origin");
             trigger.style.removeProperty("background-position");
         }
-        for (const defs of root.querySelectorAll("defs[" + GRADIENT_DEFS_ATTRIBUTE + "]"))
-            defs.remove();
-        root.style.removeProperty(context_meter_styles_1.CONTEXT_GRADIENT_VARIABLE);
         root.removeAttribute(context_meter_styles_1.CONTEXT_PIE_ATTRIBUTE);
         root.removeAttribute(context_meter_styles_1.CONTEXT_GRADIENT_ATTRIBUTE);
     }
@@ -2310,11 +2255,11 @@ exports.contextStopsForModel = contextStopsForModel;
 /**
  * 上下文占用的六档色标，按上下文占用量（token）取色
  *
- * 25K 绿、28.3K 浅绿、31.7K 黄、35K 橙黄、40K 橙红、45K 红；低于 25K 一律绿，45K 及以后一律红。
- * 其中 25K~35K 是绿到橙黄的渐变，35K~45K 是橙黄到红的渐变。六档与 context-meter-styles.ts 一一对应。
- * 早期 GPT Astra 的专属色标已并入同一套 25K~45K 色阶，所有模型同口径。
+ * 250K 绿、283.3K 浅绿、316.7K 黄、350K 橙黄、400K 橙红、450K 红；低于 250K 一律绿，450K 及以后一律红。
+ * 其中 250K~350K 是绿到橙黄的渐变，350K~450K 是橙黄到红的渐变。六档与 context-meter-styles.ts 一一对应。
+ * 早期 GPT Astra 的专属色标已并入同一套 250K~450K 色阶，所有模型同口径。
  */
-exports.CONTEXT_STOPS = [25_000, 28_333, 31_667, 35_000, 40_000, 45_000];
+exports.CONTEXT_STOPS = [250_000, 283_333, 316_667, 350_000, 400_000, 450_000];
 // 保留旧导出名给调用方兼容；模型专属色标现在与通用色标相同
 exports.GPT_ASTRA_CONTEXT_STOPS = exports.CONTEXT_STOPS;
 function contextStopsForModel(modelName) {
@@ -2356,17 +2301,17 @@ function installContextPressureProbe(slots) {
     __registry["chat/context-meter/context-meter-styles.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CONTEXT_METER_CSS = exports.CONTEXT_REST_VAR = exports.CONTEXT_GRADIENT_VARIABLE = exports.CONTEXT_GRADIENT_ATTRIBUTE = exports.CONTEXT_PIE_ATTRIBUTE = void 0;
+exports.CONTEXT_METER_CSS = exports.CONTEXT_REST_VAR = exports.CONTEXT_GRADIENT_ATTRIBUTE = exports.CONTEXT_PIE_ATTRIBUTE = void 0;
 /**
- * 上下文占用的样式：原版环加颜色渐变，以及按占用量取色的实心饼图
+ * 上下文占用的样式：原版环整体着色，以及按占用量取色的实心饼图
  *
- * 原版渐变保留 dsh 原来的环，只把已占用弧的描边换成浏览器半区写进去的 SVG linearGradient；饼图由
+ * 原版渐变保留 dsh 原来的环，只把已占用弧的描边统一换成按 token 色阶算出的同一种颜色；饼图由
  * 浏览器半区画在按钮的背景图上，几何在 JS 里算：不走伪元素加 conic-gradient，是因为 dsh 的主题把
  * corner-shape 全局设成 superellipse(1.5)（连 :before/:after 一起），border-radius: 50% 画出来是
  * 圆角方块，而伪元素又只能从自定义属性里取值
  *
  * 两种样式共用这里的读数让位、数字轮、色阶与未占用底色。色阶与命中率同一套机制（见 ../ramp）：
- * 25K 之前一律绿、45K 起一律红。色写在读数那一截的 color 上，饼图的浏览器半区把它读出来
+ * 250K 之前一律绿、450K 起一律红。色写在读数那一截的 color 上，饼图的浏览器半区把它读出来
  * 涂进 SVG，所以色值不能写成 var() 串
  */
 const ramp_1 = require("../ramp");
@@ -2375,8 +2320,6 @@ const reel_styles_1 = require("../reel/reel-styles");
 exports.CONTEXT_PIE_ATTRIBUTE = "data-dsh-chat-ux-context-pie";
 // 挂在比例圆的根上：在，就说明原版环加颜色渐变这一样式已经接管
 exports.CONTEXT_GRADIENT_ATTRIBUTE = "data-dsh-chat-ux-context-gradient";
-// 原版环那段渐变描边引用哪一条 SVG linearGradient，由浏览器半区写到根上
-exports.CONTEXT_GRADIENT_VARIABLE = "--dsh-chat-ux-context-gradient";
 // 未占用那一角的底色；浏览器半区读它来涂底
 exports.CONTEXT_REST_VAR = "--dsh-chat-ux-context-rest";
 /**
@@ -2404,9 +2347,9 @@ body[data-ds-dark-theme] {
   visibility: hidden;
 }
 
-/* 原版渐变：保留 dsh 原来的环与轨道，只把已占用弧的描边换成从顶端绿到底端红的渐变 */
+/* 原版渐变：保留 dsh 原来的环与轨道，已占用弧段的描边统一用下面按 token 色阶算出的 color */
 [${exports.CONTEXT_GRADIENT_ATTRIBUTE}] button > svg circle[stroke-dasharray] {
-  stroke: var(${exports.CONTEXT_GRADIENT_VARIABLE}) !important;
+  stroke: currentColor !important;
 }
 
 /* 读数与图形的主色同色（就是下面那条 color 算出来的色）
@@ -2433,8 +2376,8 @@ body[data-ds-dark-theme] {
   clip-path: inset(50%);
 }
 
-/* 六个色标：25K 绿、28.3K 浅绿、31.7K 黄、35K 橙黄、40K 橙红、45K 红。低于 25K 一律绿，45K 及以后一律红。
-   25K~35K 由绿变橙黄，35K~45K 由橙黄变红。段规则只把这一段的两个端点挂上去（端点只是引用那组共用的色调，
+/* 六个色标：250K 绿、283.3K 浅绿、316.7K 黄、350K 橙黄、400K 橙红、450K 红。低于 250K 一律绿，450K 及以后一律红。
+   250K~350K 由绿变橙黄，350K~450K 由橙黄变红。段规则只把这一段的两个端点挂上去（端点只是引用那组共用的色调，
    主题不同解析出来的就不同），插值交给浏览器的 color-mix；两条饱和段只有一个端点，所以恒色 */
 [${ramp_1.RAMP_SPAN_ATTRIBUTE}='${ramp_1.RAMP_SPAN_LOW}'] {
   --dsh-chat-ux-context-from: var(--dsh-chat-ux-tone-green);
@@ -2465,19 +2408,21 @@ body[data-ds-dark-theme] {
   --dsh-chat-ux-context-to: var(--dsh-chat-ux-tone-red);
 }
 
-/* 45K 及以后：两端都是红 */
+/* 450K 及以后：两端都是红 */
 [${ramp_1.RAMP_SPAN_ATTRIBUTE}='${ramp_1.RAMP_SPAN_HIGH}'] {
   --dsh-chat-ux-context-from: var(--dsh-chat-ux-tone-red);
 }
 
-/* 扇形色与读数色是同一个：色只写在这一处，浏览器半区把它读出来涂进 SVG。兜底那一条给的是段起点色
-   （撑不起 color-mix 时退成六档取色），读数与饼仍然同色 */
-:is([${exports.CONTEXT_PIE_ATTRIBUTE}], [${exports.CONTEXT_GRADIENT_ATTRIBUTE}]) button > span {
+/* 扇形色、读数色与原版环带色是同一个：色只写在这一处，浏览器半区把它读出来涂进 SVG。兜底那一条
+   给的是段起点色（撑不起 color-mix 时退成六档取色），读数与饼仍然同色 */
+:is([${exports.CONTEXT_PIE_ATTRIBUTE}], [${exports.CONTEXT_GRADIENT_ATTRIBUTE}]) button > span,
+[${exports.CONTEXT_GRADIENT_ATTRIBUTE}] button > svg circle[stroke-dasharray] {
   color: var(--dsh-chat-ux-context-from, currentColor);
 }
 
 @supports (color: color-mix(in oklch, red, blue 50%)) {
-  :is([${exports.CONTEXT_PIE_ATTRIBUTE}], [${exports.CONTEXT_GRADIENT_ATTRIBUTE}]) button > span {
+  :is([${exports.CONTEXT_PIE_ATTRIBUTE}], [${exports.CONTEXT_GRADIENT_ATTRIBUTE}]) button > span,
+  [${exports.CONTEXT_GRADIENT_ATTRIBUTE}] button > svg circle[stroke-dasharray] {
     color: color-mix(
       in oklch,
       var(--dsh-chat-ux-context-from),
@@ -7196,7 +7141,7 @@ const ZH_COPY = {
         + "新的从下方一点落回来，旧的朝反方向淡出。关掉就直接换成新数字。",
     contextMeterLabel: "上下文占用样式",
     contextMeterHint: "上下文占用的显示样式，可选原版渐变或饼图。",
-    contextMeterDetail: "输入框下方那圈上下文占用保留 dsh 原版环的样子，已占用的那一段带一条颜色渐变；"
+    contextMeterDetail: "输入框下方那圈上下文占用保留 dsh 原版环的样子，已占用的那一段整段同色并随上下文占用量变化；"
         + "也可以换成按占用量取色的实心饼图，已占用那一角沿折线切开、推开一点。",
     contextMeterGradient: "原版渐变",
     contextMeterPie: "饼图",
@@ -7243,8 +7188,8 @@ const EN_COPY = {
         + "the number instantly.",
     contextMeterLabel: "Context meter style",
     contextMeterHint: "How context occupancy is shown below the composer.",
-    contextMeterDetail: "The context ring under the composer keeps dsh's original shape, with a colour gradient on the occupied "
-        + "arc; or switch to a solid pie that takes its colour from how full the context is and lifts the cut "
+    contextMeterDetail: "The context ring under the composer keeps dsh's original shape, with the whole occupied arc in one colour "
+        + "that changes with context usage; or switch to a solid pie that takes its colour from how full the context is and lifts the cut "
         + "slice away from the plate.",
     contextMeterGradient: "Original gradient",
     contextMeterPie: "Pie",

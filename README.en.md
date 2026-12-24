@@ -27,7 +27,7 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 - **Send bubble morph** (on by default): once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed, narrowing as it goes and re-wrapping to the shrinking width, then turning into the colour of the bubble it lands on — 350 ms in all. The composer itself stays put the whole time; the slab rises off it rather than the input being wiped and redrawn. A switch on the Plugins page turns it off.
 - **Work details default to Standard**: on the web client, dsh's "Work details" setting is filled in as **Standard** (dsh's own web default is Detailed). Once you pick a mode yourself under Settings → **General**, your choice wins and the plugin leaves it alone.
 - **Cache-hit rate**: the pill under the composer keeps one decimal, and its colour walks a six-stop ramp from 90% to 99% — red below 90, deep green at 99 and above; the "Cache hit" label keeps the capsule's default text colour, and the colour scale applies only to the digits and percent sign that follow (the token total and separator in Detailed mode are unaffected too). When the reading changes, the digits that changed pop to their new values — each one drops back in from just below while the old digit fades out the other way (500 ms, lower digits starting later); a switch on the Plugins page turns it off.
-- **Context occupancy**: choose between the original gradient and a pie; the original gradient is the default. It keeps dsh's ring and only adds a colour gradient to the occupied arc's stroke. The pie turns the ring into a solid 16px pie, cuts the occupied slice along a fold line and pushes it out with a constant 1.2px gap. Both use a six-stop scale driven by token usage: 25K green, 28.3K light green, 31.7K yellow, 35K orange-yellow, 40K red-orange, 45K red — green below 25K and red at 45K and above, with green to orange-yellow over 25K–35K and orange-yellow to red over 35K–45K. The reading takes the same colour, and the percentage beside it pops too. Switch under "Context meter style" on the Plugins page.
+- **Context occupancy**: choose between the original gradient and a pie; the original gradient is the default. It keeps dsh's ring and colours the whole occupied arc in one colour that changes with token usage. The pie turns the ring into a solid 16px pie, cuts the occupied slice along a fold line and pushes it out with a constant 1.2px gap. Both use a six-stop scale driven by token usage: 250K green, 283.3K light green, 316.7K yellow, 350K orange-yellow, 400K red-orange, 450K red — green below 250K and red at 450K and above, with green to orange-yellow over 250K–350K and orange-yellow to red over 350K–450K. The reading takes the same colour, and the percentage beside it pops too. Switch under "Context meter style" on the Plugins page.
 - **Composer scrollbars are hidden**: the main composer's scroll container and the composer textarea stop showing them. The wheel and the keyboard still scroll, and content past fourteen lines still scrolls. Always on, no switch.
 - **Trajectory tab without the composer**: on the Trajectory tab dsh floats the composer over the ledger; the plugin takes the whole composer seat out so the ledger runs to the bottom, and it comes back the moment you switch back to Chat.
 
@@ -36,16 +36,16 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 To install this release from GitHub, open **Plugins** → **Add plugin** in dsh and enter:
 
 ```
-github:Alm-Allen/dsh-chat-ux#v0.5.0
+github:Alm-Allen/dsh-chat-ux#v0.5.1
 ```
 
 Or install it in the `web` profile from the command line:
 
 ```sh
-dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.5.0
+dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.5.1
 ```
 
-The repository includes the build output. Omitting `#v0.5.0` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version; npm releases and GitHub tags are published separately and may differ.
+The repository includes the build output. Omitting `#v0.5.1` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version; npm releases and GitHub tags are published separately and may differ.
 
 If the change does not appear, restart dsh and reload the page. The switch on the Plugins page disables the plugin. To uninstall it from the `web` profile, run:
 
