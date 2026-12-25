@@ -27,7 +27,7 @@ const TOGGLE_SELECTOR = "[data-disclosure-row][data-expandable]"
 const DRAIN_POLL_MS = 20
 
 /**
- * 给整页安装程序行的自动展开与收起。sync 只把给到的这些行排进队列，由 drain 一次一行
+ * 给整页安装程序行的自动展开与收起。sync 只把给到的行排进队列，由 drain 一次一行
  * 交给 fold-glide；dispose 撤掉队列与这一块的读者意图监听
  */
 export function installProgramFold(): {
@@ -144,9 +144,6 @@ export function installProgramFold(): {
 
     document.addEventListener("click", rememberReaderTouched, true)
     document.addEventListener("keydown", rememberReaderTouched, true)
-    // 装好之后先全量收敛一遍：页面里躺着的那些程序行也要归位
-    syncPrograms(document.querySelectorAll<HTMLElement>(PROGRAM_CALL_SELECTOR))
-
     return {
         sync: syncPrograms,
         dispose: () => {

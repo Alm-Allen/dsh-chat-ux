@@ -3380,9 +3380,10 @@ exports.installProgramCountReel = installProgramCountReel;
  * run_code 程序行头部的 ×N：认出数量，把原文本让开，在同一位置挂上 DigitReel
  *
  * 数量不是座位，也没有独立属性；只认 disclosure row 里第一段形状为 ×N 的文本。
- * 观察器只排一帧，数量变化时更新同一棵 React 树，不重建，也不从 0 重播
+ * 观察器在空闲片段里更新数量，保留同一棵 React 树，不从 0 重播
  */
 const dom_contract_1 = require("../../dom-contract");
+const idle_work_1 = require("../motion/idle-work");
 const reel_host_1 = require("../reel/reel-host");
 const reel_styles_1 = require("../reel/reel-styles");
 const program_count_text_1 = require("./program-count-text");
@@ -3397,13 +3398,14 @@ function installProgramCountReel() {
     const hostByProgramMap = new WeakMap();
     const observedProgramSet = new Set();
     const pendingProgramSet = new Set();
-    let flushFrame = 0;
+    const pendingProgramStack = [];
     const releaseProgram = (program) => {
         const reading = readingByProgramMap.get(program);
         const host = hostByProgramMap.get(program);
         readingByProgramMap.delete(program);
         hostByProgramMap.delete(program);
         observedProgramSet.delete(program);
+        pendingProgramSet.delete(program);
         if (reading === undefined)
             return;
         host?.removeAttribute(program_count_styles_1.PROGRAM_COUNT_HOST_ATTRIBUTE);
@@ -3459,24 +3461,60 @@ function installProgramCountReel() {
             reelHost.style.setProperty("--dsh-chat-ux-program-count-left", reading.offsetLeft + "px");
         }
     };
-    const flush = () => {
-        flushFrame = 0;
-        const programList = [...pendingProgramSet];
-        pendingProgramSet.clear();
-        for (const program of programList)
-            paintProgram(program);
-    };
+    let idleLoop;
     const schedule = (program) => {
-        if (!program.isConnected)
+        if (!program.isConnected || pendingProgramSet.has(program))
             return;
         pendingProgramSet.add(program);
-        if (flushFrame !== 0)
-            return;
-        flushFrame = window.requestAnimationFrame(flush);
+        pendingProgramStack.push(program);
+        idleLoop.schedule();
     };
+    const scanner = (0, idle_work_1.createReverseElementScanner)(element => {
+        if (!(element instanceof HTMLElement) || !element.matches(dom_contract_1.PROGRAM_CALL_SELECTOR))
+            return;
+        if (element.isConnected)
+            schedule(element);
+        else
+            releaseProgram(element);
+    });
+    function flushIdle(deadline) {
+        const startedAt = performance.now();
+        const hasTime = () => performance.now() - startedAt < MAX_IDLE_SLICE_MS
+            && (deadline.didTimeout || deadline.timeRemaining() > MIN_IDLE_REMAINING_MS);
+        let candidateCount = 0;
+        let paintedCount = 0;
+        const paintPendingPrograms = () => {
+            while (pendingProgramStack.length > 0
+                && candidateCount < MAX_PROGRAM_CANDIDATES_PER_SLICE
+                && paintedCount < MAX_PROGRAMS_PER_SLICE && hasTime()) {
+                const program = pendingProgramStack.pop();
+                candidateCount += 1;
+                if (program === undefined || !pendingProgramSet.delete(program))
+                    continue;
+                if (!program.isConnected) {
+                    releaseProgram(program);
+                    continue;
+                }
+                paintProgram(program);
+                paintedCount += 1;
+            }
+        };
+        paintPendingPrograms();
+        let scannedElementCount = 0;
+        while (scanner.hasPending() && scannedElementCount < MAX_SCAN_STEPS_PER_SLICE && hasTime()) {
+            scanner.step();
+            scannedElementCount += 1;
+        }
+        if (hasTime())
+            paintPendingPrograms();
+        if (pendingProgramSet.size === 0)
+            pendingProgramStack.length = 0;
+        return pendingProgramSet.size > 0 || scanner.hasPending();
+    }
+    idleLoop = (0, idle_work_1.createIdleLoop)(flushIdle, IDLE_CALLBACK_TIMEOUT_MS);
     const observer = new MutationObserver((records) => {
         for (const record of records) {
-            // 标题宽度、数量宽度、描述变化都可能改变数量的 offsetLeft；统一排一帧再量
+            // 标题宽度、数量宽度、描述变化都可能改变数量的 offsetLeft；排到空闲片段再量
             if (record.type === "characterData") {
                 const parent = record.target.parentElement;
                 const program = parent?.closest(dom_contract_1.PROGRAM_CALL_SELECTOR) ?? null;
@@ -3489,38 +3527,41 @@ function installProgramCountReel() {
             if (program !== null)
                 schedule(program);
             for (const node of record.removedNodes) {
-                if (!(node instanceof Element))
-                    continue;
-                const removedProgramList = node.matches(dom_contract_1.PROGRAM_CALL_SELECTOR)
-                    ? [node]
-                    : [...node.querySelectorAll(dom_contract_1.PROGRAM_CALL_SELECTOR)];
-                for (const removedProgram of removedProgramList)
-                    releaseProgram(removedProgram);
+                if (node instanceof Element)
+                    scanner.enqueue(node);
             }
             for (const node of record.addedNodes) {
-                if (!(node instanceof Element))
-                    continue;
-                if (node.matches(dom_contract_1.PROGRAM_CALL_SELECTOR))
-                    schedule(node);
-                for (const addedProgram of node.querySelectorAll(dom_contract_1.PROGRAM_CALL_SELECTOR))
-                    schedule(addedProgram);
+                if (node instanceof Element)
+                    scanner.enqueue(node);
             }
         }
+        if (pendingProgramSet.size > 0 || scanner.hasPending())
+            idleLoop.schedule();
     });
-    observer.observe(document.body ?? document.documentElement, { subtree: true, childList: true, characterData: true });
-    for (const program of document.querySelectorAll(dom_contract_1.PROGRAM_CALL_SELECTOR))
-        schedule(program);
+    const root = document.body ?? document.documentElement;
+    observer.observe(root, { subtree: true, childList: true, characterData: true });
+    for (const content of document.querySelectorAll(dom_contract_1.CHAT_FLOW_SELECTOR))
+        scanner.enqueue(content);
+    if (scanner.hasPending())
+        idleLoop.schedule();
     return () => {
         observer.disconnect();
-        if (flushFrame !== 0)
-            window.cancelAnimationFrame(flushFrame);
-        flushFrame = 0;
+        idleLoop.dispose();
         pendingProgramSet.clear();
+        pendingProgramStack.length = 0;
+        scanner.clear();
         for (const program of [...observedProgramSet])
             releaseProgram(program);
         observedProgramSet.clear();
     };
 }
+// 空闲片段只处理少量绘制，并限制单次 DOM 扫描时长
+const MAX_PROGRAM_CANDIDATES_PER_SLICE = 96;
+const MAX_PROGRAMS_PER_SLICE = 4;
+const MAX_SCAN_STEPS_PER_SLICE = 96;
+const MAX_IDLE_SLICE_MS = 4;
+const MIN_IDLE_REMAINING_MS = 1;
+const IDLE_CALLBACK_TIMEOUT_MS = 200;
 // 第一段形状为 ×N 的文本就是数量；装饰副本在 inert 里，接管层里的数字也要跳过，
 // 否则第二次扫描会把数字轮自己画出来的 ×N 当成源文本，再挂一层
 function findCountReading(program) {
@@ -3540,6 +3581,81 @@ function findCountReading(program) {
         return parent;
     }
     return null;
+}
+    };
+
+    __registry["chat/motion/idle-work.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.createIdleLoop = createIdleLoop;
+exports.createReverseElementScanner = createReverseElementScanner;
+function createIdleLoop(runSlice, timeout) {
+    const idleWindow = window;
+    let idleHandle = null;
+    let fallbackHandle = null;
+    let disposed = false;
+    const schedule = () => {
+        if (disposed || idleHandle !== null || fallbackHandle !== null)
+            return;
+        if (idleWindow.requestIdleCallback !== undefined) {
+            idleHandle = idleWindow.requestIdleCallback(run, { timeout });
+        }
+        else {
+            fallbackHandle = window.setTimeout(() => run({ didTimeout: true, timeRemaining: () => 0 }), 16);
+        }
+    };
+    const run = (deadline) => {
+        idleHandle = null;
+        fallbackHandle = null;
+        if (disposed)
+            return;
+        if (runSlice(deadline))
+            schedule();
+    };
+    return {
+        schedule,
+        dispose: () => {
+            disposed = true;
+            if (idleHandle !== null)
+                idleWindow.cancelIdleCallback?.(idleHandle);
+            if (fallbackHandle !== null)
+                window.clearTimeout(fallbackHandle);
+            idleHandle = null;
+            fallbackHandle = null;
+        },
+    };
+}
+/** 从最新挂载的根节点和最后一个子节点开始，逐个暴露元素供调用方筛选。 */
+function createReverseElementScanner(visit) {
+    const frameStack = [];
+    const step = () => {
+        while (frameStack.length > 0) {
+            const frame = frameStack[frameStack.length - 1];
+            if (frame === undefined)
+                return false;
+            if (!frame.visited) {
+                frame.visited = true;
+                visit(frame.element);
+                return true;
+            }
+            if (frame.nextChildIndex < 0) {
+                frameStack.pop();
+                continue;
+            }
+            const child = frame.element.children.item(frame.nextChildIndex);
+            frame.nextChildIndex -= 1;
+            if (child !== null) {
+                frameStack.push({ element: child, nextChildIndex: child.childElementCount - 1, visited: false });
+            }
+        }
+        return false;
+    };
+    return {
+        enqueue: root => frameStack.push({ element: root, nextChildIndex: root.childElementCount - 1, visited: false }),
+        step,
+        hasPending: () => frameStack.length > 0,
+        clear: () => frameStack.length = 0,
+    };
 }
     };
 
@@ -4689,12 +4805,12 @@ exports.createFoldWatch = createFoldWatch;
  * 「自动开合」那三块的观察者：思考行、过程组与程序行共用同一份。
  *
  * 三块共用这一份，一条 record 只跑一次 closest 就同时认出「这是哪一行」「这是哪个组」与
- * 「这是哪个程序行」，同一批变化只遍历一次、只排一帧。
+ * 「这是哪个程序行」。新增子树在空闲片段里从最新节点开始分段扫描。
  *
- * 这里不替三块判断该不该动手，只回答「这一批变化碰到了谁」。认元素从 record 里拿引用、不回头查文档：
- * closest 只是几层祖先的事，querySelectorAll 要遍历整篇文档，同样的活差着一个量级
+ * 这里不替三块判断该不该动手，只回答「这一批变化碰到了谁」。目标从 record 祖先链识别，新增子树交给渐进扫描：
+ * MutationObserver 回调不再同步遍历新会话的整棵 DOM。
  */
-const scheduler_1 = require("../motion/scheduler");
+const idle_work_1 = require("../motion/idle-work");
 const dom_contract_1 = require("../../dom-contract");
 /**
  * 组根上的标记：这个组的组头此刻带着实时细节（标准或详细两档，且这一段过程还没结束）。
@@ -4702,24 +4818,22 @@ const dom_contract_1 = require("../../dom-contract");
  */
 exports.LIVE_DETAIL_ATTRIBUTE = "data-chat-ux-live-detail";
 /**
- * 装上三块共用的观察者。sync 每帧最多跑一次，拿到的是这一批变化碰到的行、组与程序行
+ * 装上三块共用的观察者。sync 在空闲片段里小批调用，先处理最新变化
  */
 function createFoldWatch(sync) {
     // 这一批变化碰到的行、组与程序行
     const touchedRows = new Set();
     const touchedGroups = new Set();
     const touchedPrograms = new Set();
-    const motionScope = scheduler_1.motion.createScope("auto-fold", "layout");
-    const flushTouched = () => {
-        for (const group of touchedGroups)
-            watchGroupTitle(group);
-        const rowList = [...touchedRows];
-        const groupList = [...touchedGroups];
-        const programList = [...touchedPrograms];
-        touchedRows.clear();
-        touchedGroups.clear();
-        touchedPrograms.clear();
-        sync(rowList, groupList, programList);
+    // 栈尾是最新变化，先让新会话末尾进入可交互状态
+    const touchedRowStack = [];
+    const touchedGroupStack = [];
+    const touchedProgramStack = [];
+    const touch = (set, stack, element) => {
+        if (set.has(element))
+            return;
+        set.add(element);
+        stack.push(element);
     };
     // 只有组头实时细节需要逐字变化，正文和思考内容只看结构和阶段
     const observedHeaderSet = new WeakSet();
@@ -4730,10 +4844,40 @@ function createFoldWatch(sync) {
         observedHeaderSet.add(header);
         observer.observe(header, { subtree: true, characterData: true, childList: true });
     };
+    const scanner = (0, idle_work_1.createReverseElementScanner)(element => {
+        if (!(element instanceof HTMLElement))
+            return;
+        if (element.matches(dom_contract_1.PROCESS_GROUP_SELECTOR))
+            touch(touchedGroups, touchedGroupStack, element);
+        if (element.matches(dom_contract_1.THINK_ROW_SELECTOR))
+            touch(touchedRows, touchedRowStack, element);
+        if (element.matches(dom_contract_1.PROGRAM_CALL_SELECTOR))
+            touch(touchedPrograms, touchedProgramStack, element);
+    });
+    const idleLoop = (0, idle_work_1.createIdleLoop)((deadline) => {
+        const startedAt = performance.now();
+        const hasTime = () => performance.now() - startedAt < MAX_IDLE_SLICE_MS
+            && (deadline.didTimeout || deadline.timeRemaining() > MIN_IDLE_REMAINING_MS);
+        const syncTouched = () => {
+            const rowList = takeLatest(touchedRows, touchedRowStack);
+            const groupList = takeLatest(touchedGroups, touchedGroupStack);
+            const programList = takeLatest(touchedPrograms, touchedProgramStack);
+            for (const group of groupList)
+                watchGroupTitle(group);
+            if (rowList.length > 0 || groupList.length > 0 || programList.length > 0) {
+                sync(rowList, groupList, programList);
+            }
+        };
+        if (hasTime())
+            syncTouched();
+        let scannedElementCount = 0;
+        while (hasTime() && scanner.hasPending() && scannedElementCount < MAX_SCAN_STEPS_PER_SLICE) {
+            scanner.step();
+            scannedElementCount += 1;
+        }
+        return touchedRows.size > 0 || touchedGroups.size > 0 || touchedPrograms.size > 0 || scanner.hasPending();
+    }, IDLE_CALLBACK_TIMEOUT_MS);
     const observer = new MutationObserver((records) => {
-        const knownRowCount = touchedRows.size;
-        const knownGroupCount = touchedGroups.size;
-        const knownProgramCount = touchedPrograms.size;
         for (const record of records) {
             // 本插件自己写上去的标记不算数：它们一变，三块的结论一分都不变
             const attributeName = record.attributeName;
@@ -4752,68 +4896,79 @@ function createFoldWatch(sync) {
             // 组头里的实时细节随流式逐字变，而 React 更新文本走的是 nodeValue，也就是 characterData。
             // 它只有一个用处：细节从空变成非空，而那一刻组根上还没有替代标签。标记写上之后，替不替文本
             // 由组体开不开决定，再变也不改结论；思考行的阶段看的是 data-state，与它里面正出的字无关。
-            // 所以同一段逐字流式里，一个组只因为它排第一帧，后面的字不再各排一帧
+            // 所以同一段逐字流式里，一个组只因为它排进首个空闲片段，后面的字不再各排一次
             if (record.type === "characterData") {
                 if (group === null || group.hasAttribute(exports.LIVE_DETAIL_ATTRIBUTE))
                     continue;
-                touchedGroups.add(group);
+                touch(touchedGroups, touchedGroupStack, group);
                 continue;
             }
             if (row !== null)
-                touchedRows.add(row);
+                touch(touchedRows, touchedRowStack, row);
             if (group !== null)
-                touchedGroups.add(group);
+                touch(touchedGroups, touchedGroupStack, group);
             if (program !== null)
-                touchedPrograms.add(program);
+                touch(touchedPrograms, touchedProgramStack, program);
             for (const node of record.addedNodes) {
-                if (!(node instanceof HTMLElement))
-                    continue;
-                if (node.matches(dom_contract_1.PROCESS_GROUP_SELECTOR))
-                    touchedGroups.add(node);
-                if (node.matches(dom_contract_1.THINK_ROW_SELECTOR))
-                    touchedRows.add(node);
-                if (node.matches(dom_contract_1.PROGRAM_CALL_SELECTOR))
-                    touchedPrograms.add(node);
-                // 新挂上来的子树里可能连着行、组或程序行：组头是晚于组根挂上来的（dsh 先是 data 未到、渲染空），
-                // 所以非锚点的节点也要往下看一眼
-                for (const found of node.querySelectorAll(ANCHOR_SELECTOR)) {
-                    if (found.matches(dom_contract_1.PROCESS_GROUP_SELECTOR))
-                        touchedGroups.add(found);
-                    else if (found.matches(dom_contract_1.THINK_ROW_SELECTOR))
-                        touchedRows.add(found);
-                    else
-                        touchedPrograms.add(found);
-                }
+                if (node instanceof Element)
+                    scanner.enqueue(node);
             }
         }
-        // 跟这三块无关的变化（侧栏、插件管理页、组里的工具行出字……）不值得排一帧
-        if (touchedRows.size === knownRowCount
-            && touchedGroups.size === knownGroupCount
-            && touchedPrograms.size === knownProgramCount)
-            return;
-        motionScope.schedule(flushTouched);
+        if (touchedRows.size > 0 || touchedGroups.size > 0 || touchedPrograms.size > 0 || scanner.hasPending()) {
+            idleLoop.schedule();
+        }
     });
-    for (const group of document.querySelectorAll(dom_contract_1.PROCESS_GROUP_SELECTOR))
-        watchGroupTitle(group);
-    observer.observe(document.body ?? document.documentElement, {
+    const root = document.body ?? document.documentElement;
+    observer.observe(root, {
         subtree: true,
         childList: true,
         attributes: true,
         // 只盯会改变某一行、某个组或某个程序行阶段的那几个属性名
         attributeFilter: WATCHED_ATTRIBUTES,
     });
+    for (const content of document.querySelectorAll(dom_contract_1.CHAT_FLOW_SELECTOR))
+        scanner.enqueue(content);
+    if (scanner.hasPending())
+        idleLoop.schedule();
     return () => {
-        motionScope.dispose();
+        idleLoop.dispose();
         observer.disconnect();
         touchedRows.clear();
         touchedGroups.clear();
         touchedPrograms.clear();
+        touchedRowStack.length = 0;
+        touchedGroupStack.length = 0;
+        touchedProgramStack.length = 0;
+        scanner.clear();
     };
 }
 // 认行、认组与认程序行一次问出来：三块的锚点在同一条祖先链上，分三次 closest 就是三趟
 const ANCHOR_SELECTOR = `${dom_contract_1.THINK_ROW_SELECTOR}, ${dom_contract_1.PROCESS_GROUP_SELECTOR}, ${dom_contract_1.PROGRAM_CALL_SELECTOR}`;
 // 本插件自己写在页面上的属性。它们在 attributeFilter 之外、本来就不会产生 record，这条判据只是兜底
 const OWN_ATTRIBUTE_PREFIX = "data-chat-ux-";
+// 限制每个空闲片段的同步量与扫描量
+const MAX_TOUCHED_PER_SLICE = 2;
+const MAX_TOUCHED_CANDIDATES_PER_SLICE = 96;
+const MAX_SCAN_STEPS_PER_SLICE = 96;
+const MAX_IDLE_SLICE_MS = 4;
+const MIN_IDLE_REMAINING_MS = 1;
+const IDLE_CALLBACK_TIMEOUT_MS = 200;
+// 从栈尾取最新的变化，旧内容留在后续空闲片段补齐
+function takeLatest(set, stack) {
+    const result = [];
+    let candidateCount = 0;
+    while (stack.length > 0 && result.length < MAX_TOUCHED_PER_SLICE
+        && candidateCount < MAX_TOUCHED_CANDIDATES_PER_SLICE) {
+        const element = stack.pop();
+        candidateCount += 1;
+        if (element === undefined || !set.delete(element))
+            continue;
+        if (!element.isConnected)
+            continue;
+        result.push(element);
+    }
+    return result;
+}
 /**
  * 这三块认得的那几个属性名。dsh 的折叠动效在官方批量折叠期间会往行上写 data-chat-motion，
  * 那时这一行的开合归它管，摘掉之后还要再扫一遍，所以它也在这个范围里
@@ -4881,7 +5036,7 @@ const SHIMMER_PIXELS_PER_CHARACTER = 8;
 const CLOSED = "closed";
 /**
  * 给整页安装过程组的自动展开与收起。deferCollapse 现读、不缓存：读者是否选了「下次发送时收起」。
- * sync 把给到的这些组拉回该有的样子，由共用的观察者每帧调一次；dispose 撤掉这一块的监听与收敛
+ * sync 把给到的这些组拉回该有的样子，由共用观察者在空闲片段里小批调用；dispose 撤掉监听与收敛
  */
 function installProcessFold(deferCollapse) {
     // 读者最后一次碰某个组时，那个组处在哪个阶段
@@ -5004,8 +5159,6 @@ function installProcessFold(deferCollapse) {
     };
     document.addEventListener("click", rememberReaderTouched, true);
     document.addEventListener("keydown", rememberReaderTouched, true);
-    // 装好之后先全量收敛一遍：页面里躺着的那些组也要归位
-    syncGroups(document.querySelectorAll(dom_contract_1.PROCESS_GROUP_SELECTOR));
     return {
         sync: syncGroups,
         dispose: () => {
@@ -5041,7 +5194,7 @@ const TOGGLE_SELECTOR = "[data-disclosure-row][data-expandable]";
 // 等 fold-glide 空闲的轮询间隔：它一次只接一个 intent 或一段高度动画，二十毫秒足够细
 const DRAIN_POLL_MS = 20;
 /**
- * 给整页安装程序行的自动展开与收起。sync 只把给到的这些行排进队列，由 drain 一次一行
+ * 给整页安装程序行的自动展开与收起。sync 只把给到的行排进队列，由 drain 一次一行
  * 交给 fold-glide；dispose 撤掉队列与这一块的读者意图监听
  */
 function installProgramFold() {
@@ -5168,8 +5321,6 @@ function installProgramFold() {
     };
     document.addEventListener("click", rememberReaderTouched, true);
     document.addEventListener("keydown", rememberReaderTouched, true);
-    // 装好之后先全量收敛一遍：页面里躺着的那些程序行也要归位
-    syncPrograms(document.querySelectorAll(dom_contract_1.PROGRAM_CALL_SELECTOR));
     return {
         sync: syncPrograms,
         dispose: () => {
@@ -5203,7 +5354,7 @@ exports.installReasoningFold = installReasoningFold;
 const dom_contract_1 = require("../../dom-contract");
 const programmatic_toggle_1 = require("./programmatic-toggle");
 /**
- * 给整页安装思考行展开。sync 把给到的这些行拉回该有的样子，由共用的观察者每帧调一次；
+ * 给整页安装思考行展开。sync 把给到的这些行拉回该有的样子，由共用观察者在空闲片段里小批调用；
  * dispose 撤掉这一块的监听与收敛
  */
 function installReasoningFold() {
@@ -5258,8 +5409,6 @@ function installReasoningFold() {
     };
     document.addEventListener("click", rememberReaderTouched, true);
     document.addEventListener("keydown", rememberReaderTouched, true);
-    // 装好之后先全量收敛一遍：页面里躺着的那些行也要归位
-    syncRows(document.querySelectorAll(dom_contract_1.THINK_ROW_SELECTOR));
     return {
         sync: syncRows,
         dispose: () => {

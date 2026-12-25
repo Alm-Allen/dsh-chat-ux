@@ -2,9 +2,10 @@
  * run_code 程序行头部的 ×N：认出数量，把原文本让开，在同一位置挂上 DigitReel
  *
  * 数量不是座位，也没有独立属性；只认 disclosure row 里第一段形状为 ×N 的文本。
- * 观察器只排一帧，数量变化时更新同一棵 React 树，不重建，也不从 0 重播
+ * 观察器在空闲片段里更新数量，保留同一棵 React 树，不从 0 重播
  */
-import {DISCLOSURE_ROW_SELECTOR, PROGRAM_CALL_SELECTOR} from "../../dom-contract"
+import {CHAT_FLOW_SELECTOR, DISCLOSURE_ROW_SELECTOR, PROGRAM_CALL_SELECTOR} from "../../dom-contract"
+import {createIdleLoop, createReverseElementScanner, type IdleDeadlineLike} from "../motion/idle-work"
 import {paintReel, releaseReel} from "../reel/reel-host"
 import {REEL_HOST_CLASS} from "../reel/reel-styles"
 import {PROGRAM_COUNT_PATTERN} from "./program-count-text"
@@ -20,7 +21,7 @@ export function installProgramCountReel(): () => void {
     const hostByProgramMap = new WeakMap<HTMLElement, HTMLElement>()
     const observedProgramSet = new Set<HTMLElement>()
     const pendingProgramSet = new Set<HTMLElement>()
-    let flushFrame = 0
+    const pendingProgramStack: HTMLElement[] = []
 
     const releaseProgram = (program: HTMLElement): void => {
         const reading = readingByProgramMap.get(program)
@@ -28,6 +29,7 @@ export function installProgramCountReel(): () => void {
         readingByProgramMap.delete(program)
         hostByProgramMap.delete(program)
         observedProgramSet.delete(program)
+        pendingProgramSet.delete(program)
         if (reading === undefined) return
         host?.removeAttribute(PROGRAM_COUNT_HOST_ATTRIBUTE)
         reading.removeAttribute(PROGRAM_COUNT_ATTRIBUTE)
@@ -84,23 +86,54 @@ export function installProgramCountReel(): () => void {
         }
     }
 
-    const flush = (): void => {
-        flushFrame = 0
-        const programList = [...pendingProgramSet]
-        pendingProgramSet.clear()
-        for (const program of programList) paintProgram(program)
-    }
-
+    let idleLoop: ReturnType<typeof createIdleLoop>
     const schedule = (program: HTMLElement): void => {
-        if (!program.isConnected) return
+        if (!program.isConnected || pendingProgramSet.has(program)) return
         pendingProgramSet.add(program)
-        if (flushFrame !== 0) return
-        flushFrame = window.requestAnimationFrame(flush)
+        pendingProgramStack.push(program)
+        idleLoop.schedule()
     }
+    const scanner = createReverseElementScanner(element => {
+        if (!(element instanceof HTMLElement) || !element.matches(PROGRAM_CALL_SELECTOR)) return
+        if (element.isConnected) schedule(element)
+        else releaseProgram(element)
+    })
+    function flushIdle(deadline: IdleDeadlineLike): boolean {
+        const startedAt = performance.now()
+        const hasTime = (): boolean => performance.now() - startedAt < MAX_IDLE_SLICE_MS
+            && (deadline.didTimeout || deadline.timeRemaining() > MIN_IDLE_REMAINING_MS)
+        let candidateCount = 0
+        let paintedCount = 0
+        const paintPendingPrograms = (): void => {
+            while (pendingProgramStack.length > 0
+                && candidateCount < MAX_PROGRAM_CANDIDATES_PER_SLICE
+                && paintedCount < MAX_PROGRAMS_PER_SLICE && hasTime()) {
+                const program = pendingProgramStack.pop()
+                candidateCount += 1
+                if (program === undefined || !pendingProgramSet.delete(program)) continue
+                if (!program.isConnected) {
+                    releaseProgram(program)
+                    continue
+                }
+                paintProgram(program)
+                paintedCount += 1
+            }
+        }
+        paintPendingPrograms()
+        let scannedElementCount = 0
+        while (scanner.hasPending() && scannedElementCount < MAX_SCAN_STEPS_PER_SLICE && hasTime()) {
+            scanner.step()
+            scannedElementCount += 1
+        }
+        if (hasTime()) paintPendingPrograms()
+        if (pendingProgramSet.size === 0) pendingProgramStack.length = 0
+        return pendingProgramSet.size > 0 || scanner.hasPending()
+    }
+    idleLoop = createIdleLoop(flushIdle, IDLE_CALLBACK_TIMEOUT_MS)
 
     const observer = new MutationObserver((records) => {
         for (const record of records) {
-            // 标题宽度、数量宽度、描述变化都可能改变数量的 offsetLeft；统一排一帧再量
+            // 标题宽度、数量宽度、描述变化都可能改变数量的 offsetLeft；排到空闲片段再量
             if (record.type === "characterData") {
                 const parent = record.target.parentElement
                 const program = parent?.closest<HTMLElement>(PROGRAM_CALL_SELECTOR) ?? null
@@ -111,31 +144,37 @@ export function installProgramCountReel(): () => void {
             const program = target?.closest<HTMLElement>(PROGRAM_CALL_SELECTOR) ?? null
             if (program !== null) schedule(program)
             for (const node of record.removedNodes) {
-                if (!(node instanceof Element)) continue
-                const removedProgramList = node.matches(PROGRAM_CALL_SELECTOR)
-                    ? [node as HTMLElement]
-                    : [...node.querySelectorAll<HTMLElement>(PROGRAM_CALL_SELECTOR)]
-                for (const removedProgram of removedProgramList) releaseProgram(removedProgram)
+                if (node instanceof Element) scanner.enqueue(node)
             }
             for (const node of record.addedNodes) {
-                if (!(node instanceof Element)) continue
-                if (node.matches(PROGRAM_CALL_SELECTOR)) schedule(node as HTMLElement)
-                for (const addedProgram of node.querySelectorAll<HTMLElement>(PROGRAM_CALL_SELECTOR)) schedule(addedProgram)
+                if (node instanceof Element) scanner.enqueue(node)
             }
         }
+        if (pendingProgramSet.size > 0 || scanner.hasPending()) idleLoop.schedule()
     })
-    observer.observe(document.body ?? document.documentElement, {subtree: true, childList: true, characterData: true})
-    for (const program of document.querySelectorAll<HTMLElement>(PROGRAM_CALL_SELECTOR)) schedule(program)
+    const root = document.body ?? document.documentElement
+    observer.observe(root, {subtree: true, childList: true, characterData: true})
+    for (const content of document.querySelectorAll<HTMLElement>(CHAT_FLOW_SELECTOR)) scanner.enqueue(content)
+    if (scanner.hasPending()) idleLoop.schedule()
 
     return () => {
         observer.disconnect()
-        if (flushFrame !== 0) window.cancelAnimationFrame(flushFrame)
-        flushFrame = 0
+        idleLoop.dispose()
         pendingProgramSet.clear()
+        pendingProgramStack.length = 0
+        scanner.clear()
         for (const program of [...observedProgramSet]) releaseProgram(program)
         observedProgramSet.clear()
     }
 }
+
+// 空闲片段只处理少量绘制，并限制单次 DOM 扫描时长
+const MAX_PROGRAM_CANDIDATES_PER_SLICE = 96
+const MAX_PROGRAMS_PER_SLICE = 4
+const MAX_SCAN_STEPS_PER_SLICE = 96
+const MAX_IDLE_SLICE_MS = 4
+const MIN_IDLE_REMAINING_MS = 1
+const IDLE_CALLBACK_TIMEOUT_MS = 200
 
 // 第一段形状为 ×N 的文本就是数量；装饰副本在 inert 里，接管层里的数字也要跳过，
 // 否则第二次扫描会把数字轮自己画出来的 ×N 当成源文本，再挂一层

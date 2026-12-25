@@ -2,14 +2,15 @@
  * 「自动开合」那三块的观察者：思考行、过程组与程序行共用同一份。
  *
  * 三块共用这一份，一条 record 只跑一次 closest 就同时认出「这是哪一行」「这是哪个组」与
- * 「这是哪个程序行」，同一批变化只遍历一次、只排一帧。
+ * 「这是哪个程序行」。新增子树在空闲片段里从最新节点开始分段扫描。
  *
- * 这里不替三块判断该不该动手，只回答「这一批变化碰到了谁」。认元素从 record 里拿引用、不回头查文档：
- * closest 只是几层祖先的事，querySelectorAll 要遍历整篇文档，同样的活差着一个量级
+ * 这里不替三块判断该不该动手，只回答「这一批变化碰到了谁」。目标从 record 祖先链识别，新增子树交给渐进扫描：
+ * MutationObserver 回调不再同步遍历新会话的整棵 DOM。
  */
-import {motion} from "../motion/scheduler"
+import {createIdleLoop, createReverseElementScanner} from "../motion/idle-work"
 
 import {
+    CHAT_FLOW_SELECTOR,
     MOTION_ATTRIBUTE,
     PROCESS_EXPANDED_MODE_ATTRIBUTE,
     PROCESS_GROUP_SELECTOR,
@@ -25,7 +26,7 @@ import {
 export const LIVE_DETAIL_ATTRIBUTE = "data-chat-ux-live-detail"
 
 /**
- * 装上三块共用的观察者。sync 每帧最多跑一次，拿到的是这一批变化碰到的行、组与程序行
+ * 装上三块共用的观察者。sync 在空闲片段里小批调用，先处理最新变化
  */
 export function createFoldWatch(
     sync: (
@@ -38,16 +39,14 @@ export function createFoldWatch(
     const touchedRows = new Set<HTMLElement>()
     const touchedGroups = new Set<HTMLElement>()
     const touchedPrograms = new Set<HTMLElement>()
-    const motionScope = motion.createScope("auto-fold", "layout")
-    const flushTouched = (): void => {
-        for (const group of touchedGroups) watchGroupTitle(group)
-        const rowList = [...touchedRows]
-        const groupList = [...touchedGroups]
-        const programList = [...touchedPrograms]
-        touchedRows.clear()
-        touchedGroups.clear()
-        touchedPrograms.clear()
-        sync(rowList, groupList, programList)
+    // 栈尾是最新变化，先让新会话末尾进入可交互状态
+    const touchedRowStack: HTMLElement[] = []
+    const touchedGroupStack: HTMLElement[] = []
+    const touchedProgramStack: HTMLElement[] = []
+    const touch = <T extends HTMLElement>(set: Set<T>, stack: T[], element: T): void => {
+        if (set.has(element)) return
+        set.add(element)
+        stack.push(element)
     }
 
     // 只有组头实时细节需要逐字变化，正文和思考内容只看结构和阶段
@@ -58,10 +57,34 @@ export function createFoldWatch(
         observedHeaderSet.add(header)
         observer.observe(header, {subtree: true, characterData: true, childList: true})
     }
+    const scanner = createReverseElementScanner(element => {
+        if (!(element instanceof HTMLElement)) return
+        if (element.matches(PROCESS_GROUP_SELECTOR)) touch(touchedGroups, touchedGroupStack, element)
+        if (element.matches(THINK_ROW_SELECTOR)) touch(touchedRows, touchedRowStack, element)
+        if (element.matches(PROGRAM_CALL_SELECTOR)) touch(touchedPrograms, touchedProgramStack, element)
+    })
+    const idleLoop = createIdleLoop((deadline) => {
+        const startedAt = performance.now()
+        const hasTime = (): boolean => performance.now() - startedAt < MAX_IDLE_SLICE_MS
+            && (deadline.didTimeout || deadline.timeRemaining() > MIN_IDLE_REMAINING_MS)
+        const syncTouched = (): void => {
+            const rowList = takeLatest(touchedRows, touchedRowStack)
+            const groupList = takeLatest(touchedGroups, touchedGroupStack)
+            const programList = takeLatest(touchedPrograms, touchedProgramStack)
+            for (const group of groupList) watchGroupTitle(group)
+            if (rowList.length > 0 || groupList.length > 0 || programList.length > 0) {
+                sync(rowList, groupList, programList)
+            }
+        }
+        if (hasTime()) syncTouched()
+        let scannedElementCount = 0
+        while (hasTime() && scanner.hasPending() && scannedElementCount < MAX_SCAN_STEPS_PER_SLICE) {
+            scanner.step()
+            scannedElementCount += 1
+        }
+        return touchedRows.size > 0 || touchedGroups.size > 0 || touchedPrograms.size > 0 || scanner.hasPending()
+    }, IDLE_CALLBACK_TIMEOUT_MS)
     const observer = new MutationObserver((records) => {
-        const knownRowCount = touchedRows.size
-        const knownGroupCount = touchedGroups.size
-        const knownProgramCount = touchedPrograms.size
         for (const record of records) {
             // 本插件自己写上去的标记不算数：它们一变，三块的结论一分都不变
             const attributeName = record.attributeName
@@ -78,52 +101,44 @@ export function createFoldWatch(
             // 组头里的实时细节随流式逐字变，而 React 更新文本走的是 nodeValue，也就是 characterData。
             // 它只有一个用处：细节从空变成非空，而那一刻组根上还没有替代标签。标记写上之后，替不替文本
             // 由组体开不开决定，再变也不改结论；思考行的阶段看的是 data-state，与它里面正出的字无关。
-            // 所以同一段逐字流式里，一个组只因为它排第一帧，后面的字不再各排一帧
+            // 所以同一段逐字流式里，一个组只因为它排进首个空闲片段，后面的字不再各排一次
             if (record.type === "characterData") {
                 if (group === null || group.hasAttribute(LIVE_DETAIL_ATTRIBUTE)) continue
-                touchedGroups.add(group)
+                touch(touchedGroups, touchedGroupStack, group)
                 continue
             }
-            if (row !== null) touchedRows.add(row)
-            if (group !== null) touchedGroups.add(group)
-            if (program !== null) touchedPrograms.add(program)
+            if (row !== null) touch(touchedRows, touchedRowStack, row)
+            if (group !== null) touch(touchedGroups, touchedGroupStack, group)
+            if (program !== null) touch(touchedPrograms, touchedProgramStack, program)
             for (const node of record.addedNodes) {
-                if (!(node instanceof HTMLElement)) continue
-                if (node.matches(PROCESS_GROUP_SELECTOR)) touchedGroups.add(node)
-                if (node.matches(THINK_ROW_SELECTOR)) touchedRows.add(node)
-                if (node.matches(PROGRAM_CALL_SELECTOR)) touchedPrograms.add(node)
-                // 新挂上来的子树里可能连着行、组或程序行：组头是晚于组根挂上来的（dsh 先是 data 未到、渲染空），
-                // 所以非锚点的节点也要往下看一眼
-                for (const found of node.querySelectorAll<HTMLElement>(ANCHOR_SELECTOR)) {
-                    if (found.matches(PROCESS_GROUP_SELECTOR)) touchedGroups.add(found)
-                    else if (found.matches(THINK_ROW_SELECTOR)) touchedRows.add(found)
-                    else touchedPrograms.add(found)
-                }
+                if (node instanceof Element) scanner.enqueue(node)
             }
         }
-        // 跟这三块无关的变化（侧栏、插件管理页、组里的工具行出字……）不值得排一帧
-        if (
-            touchedRows.size === knownRowCount
-            && touchedGroups.size === knownGroupCount
-            && touchedPrograms.size === knownProgramCount
-        ) return
-        motionScope.schedule(flushTouched)
+        if (touchedRows.size > 0 || touchedGroups.size > 0 || touchedPrograms.size > 0 || scanner.hasPending()) {
+            idleLoop.schedule()
+        }
     })
-    for (const group of document.querySelectorAll(PROCESS_GROUP_SELECTOR)) watchGroupTitle(group)
-    observer.observe(document.body ?? document.documentElement, {
+    const root = document.body ?? document.documentElement
+    observer.observe(root, {
         subtree: true,
         childList: true,
         attributes: true,
         // 只盯会改变某一行、某个组或某个程序行阶段的那几个属性名
         attributeFilter: WATCHED_ATTRIBUTES,
     })
+    for (const content of document.querySelectorAll<HTMLElement>(CHAT_FLOW_SELECTOR)) scanner.enqueue(content)
+    if (scanner.hasPending()) idleLoop.schedule()
 
     return () => {
-        motionScope.dispose()
+        idleLoop.dispose()
         observer.disconnect()
         touchedRows.clear()
         touchedGroups.clear()
         touchedPrograms.clear()
+        touchedRowStack.length = 0
+        touchedGroupStack.length = 0
+        touchedProgramStack.length = 0
+        scanner.clear()
     }
 }
 
@@ -132,6 +147,29 @@ const ANCHOR_SELECTOR = `${THINK_ROW_SELECTOR}, ${PROCESS_GROUP_SELECTOR}, ${PRO
 
 // 本插件自己写在页面上的属性。它们在 attributeFilter 之外、本来就不会产生 record，这条判据只是兜底
 const OWN_ATTRIBUTE_PREFIX = "data-chat-ux-"
+
+// 限制每个空闲片段的同步量与扫描量
+const MAX_TOUCHED_PER_SLICE = 2
+const MAX_TOUCHED_CANDIDATES_PER_SLICE = 96
+const MAX_SCAN_STEPS_PER_SLICE = 96
+const MAX_IDLE_SLICE_MS = 4
+const MIN_IDLE_REMAINING_MS = 1
+const IDLE_CALLBACK_TIMEOUT_MS = 200
+
+// 从栈尾取最新的变化，旧内容留在后续空闲片段补齐
+function takeLatest<T extends HTMLElement>(set: Set<T>, stack: T[]): T[] {
+    const result: T[] = []
+    let candidateCount = 0
+    while (stack.length > 0 && result.length < MAX_TOUCHED_PER_SLICE
+        && candidateCount < MAX_TOUCHED_CANDIDATES_PER_SLICE) {
+        const element = stack.pop()
+        candidateCount += 1
+        if (element === undefined || !set.delete(element)) continue
+        if (!element.isConnected) continue
+        result.push(element)
+    }
+    return result
+}
 
 /**
  * 这三块认得的那几个属性名。dsh 的折叠动效在官方批量折叠期间会往行上写 data-chat-motion，
