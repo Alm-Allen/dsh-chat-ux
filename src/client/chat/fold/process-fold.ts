@@ -53,7 +53,7 @@ const CLOSED = "closed"
 
 /**
  * 给整页安装过程组的自动展开与收起。deferCollapse 现读、不缓存：读者是否选了「下次发送时收起」。
- * sync 把给到的这些组拉回该有的样子，由共用观察者在空闲片段里小批调用；dispose 撤掉监听与收敛
+ * sync 把给到的这些组拉回该有的样子，由共用的观察者每帧调一次；dispose 撤掉这一块的监听与收敛
  */
 export function installProcessFold(deferCollapse: () => boolean): {
     sync: (groups: readonly HTMLElement[]) => void
@@ -163,6 +163,9 @@ export function installProcessFold(deferCollapse: () => boolean): {
 
     document.addEventListener("click", rememberReaderTouched, true)
     document.addEventListener("keydown", rememberReaderTouched, true)
+    // 装好之后先全量收敛一遍：页面里躺着的那些组也要归位
+    syncGroups(document.querySelectorAll<HTMLElement>(PROCESS_GROUP_SELECTOR))
+
     return {
         sync: syncGroups,
         dispose: () => {

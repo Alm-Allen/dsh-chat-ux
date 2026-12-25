@@ -14,7 +14,7 @@ import {RUNNING_STATE, THINK_ROW_SELECTOR} from "../../dom-contract"
 import {beginProgrammaticToggle, endProgrammaticToggle, isProgrammaticToggle} from "./programmatic-toggle"
 
 /**
- * 给整页安装思考行展开。sync 把给到的这些行拉回该有的样子，由共用观察者在空闲片段里小批调用；
+ * 给整页安装思考行展开。sync 把给到的这些行拉回该有的样子，由共用的观察者每帧调一次；
  * dispose 撤掉这一块的监听与收敛
  */
 export function installReasoningFold(): {
@@ -65,6 +65,9 @@ export function installReasoningFold(): {
 
     document.addEventListener("click", rememberReaderTouched, true)
     document.addEventListener("keydown", rememberReaderTouched, true)
+    // 装好之后先全量收敛一遍：页面里躺着的那些行也要归位
+    syncRows(document.querySelectorAll<HTMLElement>(THINK_ROW_SELECTOR))
+
     return {
         sync: syncRows,
         dispose: () => {
