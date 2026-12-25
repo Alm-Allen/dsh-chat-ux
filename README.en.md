@@ -18,7 +18,7 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 
 - **Follow output** keeps the conversation and the active process group near the latest text as lines wrap, tools run, or rows fold. Scroll up to pause and return to the bottom to resume.
 - **Automatic folding** opens reasoning rows, process groups and `run_code` program rows while they run and folds them when they finish. Errors and interruptions leave a program row open. You can still open or close them yourself. Chat UX respects DSH’s “on next message” collapse setting.
-- **Progressive application**: when switching sessions, DSH renders the conversation first; automatic folding and program-row counters catch up in idle time slices, starting with the newest content.
+- **Program-count progressive application**: when switching sessions, DSH renders the conversation first; `run_code` program-row counters catch up in idle time slices, starting with the newest content.
 - **`run_code`** opens while running and folds on success. Errors and interruptions leave it open. The blue counter shows how many tools the program called. Its digits roll as the count changes.
 
 ### Other chat features
@@ -37,16 +37,16 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 To install this release from GitHub, open **Plugins** → **Add plugin** in dsh and enter:
 
 ```
-github:Alm-Allen/dsh-chat-ux#v0.6.0
+github:Alm-Allen/dsh-chat-ux#v0.6.1
 ```
 
 Or install it in the `web` profile from the command line:
 
 ```sh
-dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.6.0
+dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.6.1
 ```
 
-The repository includes the build output. Omitting `#v0.6.0` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version; npm releases and GitHub tags are published separately and may differ.
+The repository includes the build output. Omitting `#v0.6.1` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version; npm releases and GitHub tags are published separately and may differ.
 
 If the change does not appear, restart dsh and reload the page. The switch on the Plugins page disables the plugin. To uninstall it from the `web` profile, run:
 

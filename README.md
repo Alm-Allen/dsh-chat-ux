@@ -18,7 +18,7 @@
 
 - **输出跟随**。连续换行、调用工具或自动开合时，主会话和正在运行的过程组会分别跟随新内容。往上翻可以暂停，回到底部后继续。
 - **自动开合**。思考行、过程组和 `run_code` 程序行运行时展开，结束后收起；`run_code` 出错或中断时保持展开。可以随时手动开合。若在 DSH 里选了「下次发送时收起」，收起时机由 DSH 决定。
-- **渐进应用**：切换会话时先让 DSH 把聊天内容显示出来，自动开合与程序行计数在浏览器空闲时从最新内容开始逐批补齐，不抢会话加载那一帧。
+- **程序行计数渐进应用**：切换会话时先让 DSH 把聊天内容显示出来，`run_code` 程序行计数在浏览器空闲时从最新内容开始逐批补齐，不抢会话加载那一帧。
 - **`run_code` 程序行**。运行时展开，成功后收起，出错或中断时保持展开。蓝色的 `×N` 表示程序调用了多少次工具，次数变化时数字会滚动更新。
 
 ### 其他聊天体验
@@ -37,16 +37,16 @@
 推荐从 GitHub 安装。打开 dsh 的**插件 → 添加插件**，输入下面的地址即可安装本次发布版：
 
 ```
-github:Alm-Allen/dsh-chat-ux#v0.6.0
+github:Alm-Allen/dsh-chat-ux#v0.6.1
 ```
 
 也可以用命令行安装到 `web` profile：
 
 ```sh
-dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.6.0
+dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.6.1
 ```
 
-仓库已包含构建产物。去掉 `#v0.6.0` 会在安装时解析 `main`，不会自动跟随之后的提交。升级时可从 [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases) 选择新标签。只输入包名 `@alm-allen/dsh-chat-ux` 会安装 npm 版本；npm 发布与 GitHub 标签各自进行，版本可能不同。
+仓库已包含构建产物。去掉 `#v0.6.1` 会在安装时解析 `main`，不会自动跟随之后的提交。升级时可从 [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases) 选择新标签。只输入包名 `@alm-allen/dsh-chat-ux` 会安装 npm 版本；npm 发布与 GitHub 标签各自进行，版本可能不同。
 
 装完后如未生效，重启 dsh 并刷新页面。插件页的开关用于停用；要卸载 `web` profile 中的插件，执行：
 

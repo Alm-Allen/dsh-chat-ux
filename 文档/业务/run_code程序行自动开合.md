@@ -1,6 +1,6 @@
 # run_code 程序行自动开合
 
-> 文中路径均相对仓库根目录。收敛在 `src/client/chat/fold/program-fold.ts`，与思考行、过程组共用 `fold-observers.ts` 的观察者和 `src/client/chat/motion/idle-work.ts` 的空闲片段；自动点击走 `fold-glide.ts` 的高度动画。
+> 文中路径均相对仓库根目录。收敛在 `src/client/chat/fold/program-fold.ts`，与思考行、过程组共用 `fold-observers.ts` 的观察者和 `src/client/chat/motion/scheduler.ts` 的 `auto-fold`（layout）作用域；自动点击走 `fold-glide.ts` 的高度动画。
 
 新版 dsh 的 `ProgramCallRow` 把 `run_code` 派发的子调用收进一个程序行：根节点是 `[data-program-call="run_code"]`，`data-state` 取 `preparing` / `running` / `ok` / `error` / `stopped`。程序行自己的开合控件是内部的 `[data-disclosure-row][data-expandable]`，开合状态看它的 `aria-expanded`；`cua_run_code` 不在这条路上。
 
@@ -21,7 +21,7 @@
 
 **不会因为一次没生效的点击反复重试。** `attemptedPhaseMap` 记「这个阶段已经试过一次」；一次点击没引起状态变化，同一阶段后续的扫描就不再点。到达目标状态、阶段不再是 `running`/`ok` 时会清掉记号，所以 `useDisclosure` 被 turn reset 复位、或从「完全展开」切回标准／详细档后，同一个 `running` 阶段仍能再次自动展开。
 
-**观察者与其他两块共用。** `createFoldWatch` 的第三个锚点是 `[data-program-call="run_code"]`，没有新增 observer。`WATCHED_ATTRIBUTES` 里有 `data-state`、`aria-expanded`，也有 `data-chat-motion`：从「完全展开」切回标准／详细档、或 `useDisclosure` 被 turn reset 复位时，`data-state` 不变，只有 `aria-expanded` 会动；`data-chat-motion` 摘掉后也要重扫。新增子树由逆序扫描器在空闲片段里逐段识别，再由 `program.sync(programs)` 收；安装时不再同步全页收敛一遍。
+**观察者与其他两块共用。** `createFoldWatch` 的第三个锚点是 `[data-program-call="run_code"]`，没有新增 observer。`WATCHED_ATTRIBUTES` 里有 `data-state`、`aria-expanded`，也有 `data-chat-motion`：从「完全展开」切回标准／详细档、或 `useDisclosure` 被 turn reset 复位时，`data-state` 不变，只有 `aria-expanded` 会动；`data-chat-motion` 摘掉后也要重扫。每批变化一次 `motionScope.schedule(flushTouched)`，再由 `program.sync(programs)` 收。
 
 ## 队列与动画
 
