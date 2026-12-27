@@ -1,3 +1,4 @@
+/.dsh/memory-id
 node_modules/
 build/
 .npm-cache/

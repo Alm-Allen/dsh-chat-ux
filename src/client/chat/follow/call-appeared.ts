@@ -117,7 +117,6 @@ export function installCallAppearFollow(): CallAppearFollowHandle {
         for (const trackedPort of groupPortSet) {
             if (!trackedPort.content.closest(PROCESS_GROUP_SELECTOR)?.querySelector(LIVE_TITLE_SELECTOR)) detach(trackedPort)
         }
-        const overscrollFrame = group ? null : content.closest("[data-conversation-overscroll]")
         // 探针信号晚于第一次排版，第一批思考可能已经撑满组体
         const outerPinned = content.closest(FOLLOWING_TAIL_SELECTOR) !== null
         const newGroup = appearing && outerPinned && !pausedScrollerSet.has(scroller)
@@ -126,14 +125,16 @@ export function installCallAppearFollow(): CallAppearFollowHandle {
             content, scroller, following, position: null, lastFrame: 0, intentObserver: null,
             lastTop: scroller.scrollTop,
         }
-        // 发送新消息或点击回到底部时，原生跟随可以先于第一次 scroll 恢复
-        if (overscrollFrame !== null) {
+        // 发送新消息或点击回到底部时，原生跟随可以先于第一次 scroll 恢复。
+        // 0.4.0-rc.1 起 data-chat-following-tail 仍挂在 ChatView 的根上，data-conversation-overscroll 已挪到
+        // 滚动容器本身，不能再看同一个元素上的属性
+        if (!group) {
             port.intentObserver = new MutationObserver(() => {
-                if (!overscrollFrame.hasAttribute(FOLLOWING_TAIL_ATTRIBUTE)) return
+                if (content.closest(FOLLOWING_TAIL_SELECTOR) === null) return
                 port.following = true
                 request(port)
             })
-            port.intentObserver.observe(overscrollFrame, {attributeFilter: [FOLLOWING_TAIL_ATTRIBUTE]})
+            port.intentObserver.observe(scroller, {subtree: true, attributeFilter: [FOLLOWING_TAIL_ATTRIBUTE]})
         }
         if (group) groupPortSet.add(port)
         portByScrollerMap.set(scroller, port)

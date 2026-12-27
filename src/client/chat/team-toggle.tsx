@@ -48,8 +48,10 @@ function RootToggle({useProjection, locked, dismiss, selectTeamMode, requestDisa
         }
         setPending(true)
         try {
-            const message = await selectTeamMode(enabled)
-            if (message !== null) reportFailure(t("mode.failed", {message}))
+            // RC.1 起 selectTeamMode 也会把选择写成新根 Session 的默认值；保存默认值失败时它返回的是
+            // 已本地化的提示，不再包进 mode.failed
+            const warning = await selectTeamMode(enabled)
+            if (warning !== null) reportFailure(warning)
         } catch (error) {
             reportFailure(t("mode.failed", {message: error instanceof Error ? error.message : String(error)}))
         } finally {

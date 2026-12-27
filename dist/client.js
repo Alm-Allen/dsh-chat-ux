@@ -3788,9 +3788,11 @@ function RootToggle({ useProjection, locked, dismiss, selectTeamMode, requestDis
         }
         setPending(true);
         try {
-            const message = await selectTeamMode(enabled);
-            if (message !== null)
-                reportFailure(t("mode.failed", { message }));
+            // RC.1 起 selectTeamMode 也会把选择写成新根 Session 的默认值；保存默认值失败时它返回的是
+            // 已本地化的提示，不再包进 mode.failed
+            const warning = await selectTeamMode(enabled);
+            if (warning !== null)
+                reportFailure(warning);
         }
         catch (error) {
             reportFailure(t("mode.failed", { message: error instanceof Error ? error.message : String(error) }));
@@ -4021,7 +4023,6 @@ function installCallAppearFollow() {
             if (!trackedPort.content.closest(dom_contract_1.PROCESS_GROUP_SELECTOR)?.querySelector(LIVE_TITLE_SELECTOR))
                 detach(trackedPort);
         }
-        const overscrollFrame = group ? null : content.closest("[data-conversation-overscroll]");
         // 探针信号晚于第一次排版，第一批思考可能已经撑满组体
         const outerPinned = content.closest(dom_contract_1.FOLLOWING_TAIL_SELECTOR) !== null;
         const newGroup = appearing && outerPinned && !pausedScrollerSet.has(scroller);
@@ -4030,15 +4031,17 @@ function installCallAppearFollow() {
             content, scroller, following, position: null, lastFrame: 0, intentObserver: null,
             lastTop: scroller.scrollTop,
         };
-        // 发送新消息或点击回到底部时，原生跟随可以先于第一次 scroll 恢复
-        if (overscrollFrame !== null) {
+        // 发送新消息或点击回到底部时，原生跟随可以先于第一次 scroll 恢复。
+        // 0.4.0-rc.1 起 data-chat-following-tail 仍挂在 ChatView 的根上，data-conversation-overscroll 已挪到
+        // 滚动容器本身，不能再看同一个元素上的属性
+        if (!group) {
             port.intentObserver = new MutationObserver(() => {
-                if (!overscrollFrame.hasAttribute(dom_contract_1.FOLLOWING_TAIL_ATTRIBUTE))
+                if (content.closest(dom_contract_1.FOLLOWING_TAIL_SELECTOR) === null)
                     return;
                 port.following = true;
                 request(port);
             });
-            port.intentObserver.observe(overscrollFrame, { attributeFilter: [dom_contract_1.FOLLOWING_TAIL_ATTRIBUTE] });
+            port.intentObserver.observe(scroller, { subtree: true, attributeFilter: [dom_contract_1.FOLLOWING_TAIL_ATTRIBUTE] });
         }
         if (group)
             groupPortSet.add(port);
@@ -7783,13 +7786,14 @@ exports.CHAT_AREA_CSS = `/* dsh-chat-ux —— 聊天区 */
 /* 轨迹视图里收掉输入区。dsh 的 Trajectory 会让会话壳把输入框当浮层压在记录表上（座位从 sticky 改成
    absolute，卡片位置一个像素都不动），于是这张卡片永远盖在记录表下方，而切到轨迹就是想看记录
 
-   判据只用 dsh 的两个语义属性：[data-conversation-composer-overlay] 是「这个视图要求浮层 composer」
-   的标记，只有轨迹视图挂它；[data-conversation-scroll] 是它所在的滚动容器，座位正是那个容器的直接子元素。
-   末端的子选择器不是装饰：同页其他会话（侧栏里的子智能体会话）各有各的滚动容器，容器里没有那个标记
+   0.4.0-rc.1 起 dsh 不再在 Trajectory 根上挂 data-conversation-composer-overlay，所有 View 共用一套
+   sticky composer 布局；渲染 conversation.view 的条目仍带 data-slot-item 与 data-plugin，后者的值是
+   注册该条目的包名，轨迹视图为 @deepseek-ai/dsh-client-ui-trajectory；用它认出轨迹，仍然只收它的座位
+   末端的子选择器不是装饰：同页其他会话（侧栏里的子智能体会话）各有各的滚动容器，容器里没有那个条目
 
    底部不留补丁：座位高度由 dsh 的 ResizeObserver 写进滚动容器的 --dsh-composer-height，
    座位一收起它自己变成 0px，轨迹的 --dsh-trajectory-bottom-clearance 跟着落到 16px */
-[data-conversation-scroll]:has([data-conversation-composer-overlay]) > [data-composer-seat] {
+[data-conversation-scroll]:has([data-slot="conversation.view"] [data-slot-item][data-plugin="@deepseek-ai/dsh-client-ui-trajectory"]) > [data-composer-seat] {
   display: none;
 }
 `;
