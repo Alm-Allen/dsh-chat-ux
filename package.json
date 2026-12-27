@@ -29,6 +29,7 @@
     },
     "./locale/en.json": "./locale/en.json",
     "./locale/zh.json": "./locale/zh.json",
+    "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
   "dsh": {
@@ -47,6 +48,7 @@
   },
   "files": [
     "dist",
+    "icon.svg",
     "locale",
     "cordis.patch.yml"
   ],
