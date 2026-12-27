@@ -37,16 +37,16 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 To install this release from GitHub, open **Plugins** → **Add plugin** in dsh and enter:
 
 ```
-github:Alm-Allen/dsh-chat-ux#v0.6.1
+github:Alm-Allen/dsh-chat-ux#v0.7.0
 ```
 
 Or install it in the `web` profile from the command line:
 
 ```sh
-dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.6.1
+dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.7.0
 ```
 
-The repository includes the build output. Omitting `#v0.6.1` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version; npm releases and GitHub tags are published separately and may differ.
+The repository includes the build output. Omitting `#v0.7.0` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version; npm releases and GitHub tags are published separately and may differ.
 
 If the change does not appear, restart dsh and reload the page. The switch on the Plugins page disables the plugin. To uninstall it from the `web` profile, run:
 
