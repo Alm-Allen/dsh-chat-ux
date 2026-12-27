@@ -37,16 +37,16 @@
 推荐从 GitHub 安装。打开 dsh 的**插件 → 添加插件**，输入下面的地址即可安装本次发布版：
 
 ```
-github:Alm-Allen/dsh-chat-ux#v0.7.0
+github:Alm-Allen/dsh-chat-ux#v0.7.1
 ```
 
 也可以用命令行安装到 `web` profile：
 
 ```sh
-dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.7.0
+dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.7.1
 ```
 
-仓库已包含构建产物。去掉 `#v0.7.0` 会在安装时解析 `main`，不会自动跟随之后的提交。升级时可从 [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases) 选择新标签。只输入包名 `@alm-allen/dsh-chat-ux` 会安装 npm 版本；npm 发布与 GitHub 标签各自进行，版本可能不同。
+仓库已包含构建产物。去掉 `#v0.7.1` 会在安装时解析 `main`，不会自动跟随之后的提交。升级时可从 [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases) 选择新标签。只输入包名 `@alm-allen/dsh-chat-ux` 会安装 npm 版本；npm 发布与 GitHub 标签各自进行，版本可能不同。
 
 装完后如未生效，重启 dsh 并刷新页面。插件页的开关用于停用；要卸载 `web` profile 中的插件，执行：
 
