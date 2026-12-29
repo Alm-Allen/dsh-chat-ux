@@ -79,7 +79,7 @@ dsh plugin --profile web remove @alm-allen/dsh-chat-ux
 
 ## 关于本仓库
 
-这里是插件的源码、业务与开发文档、发行说明，并带已提交的 `dist/`。本地构建所需的 `scripts/` 与依赖锁文件不在公开仓库里，因此全新 clone 不能直接 `npm run build`；需要使用插件时请从插件页或 npm / GitHub 仓库安装。
+这里是插件的源码、业务与开发文档、发行说明，并带已提交的 `dist/`。构建脚本 `scripts/wrap-client.cjs` 随仓库追踪，但依赖锁文件 `pnpm-lock.yaml` 不在公开仓库里；全新 clone 需先 `pnpm install` 安装依赖，再 `npm run build`（会先清空已提交的 `dist/`；只想使用插件时请从插件页或 npm / GitHub 仓库安装）。
 
 版本变化见 [更新记录](./CHANGELOG.md)。
 

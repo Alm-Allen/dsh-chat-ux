@@ -79,7 +79,7 @@ Every switch lives on the plugin's own row on the **Plugins** page:
 
 ## About this repository
 
-This repository carries the plugin's source, product and development docs, and release notes, with a committed `dist/`. The `scripts/` and dependency lock file needed for a local build are not part of the public repository, so a fresh clone cannot run `npm run build`; install the plugin from the Plugins page, npm, or the GitHub repository.
+This repository carries the plugin's source, product and development docs, and release notes, with a committed `dist/`. The build wrapper `scripts/wrap-client.cjs` is tracked in the repository, while the dependency lock file is not; a fresh clone needs `pnpm install` before `npm run build` (which clears the committed `dist/` first — to use the plugin, install it from the Plugins page, npm, or the GitHub repository).
 
 Every release is recorded in [CHANGELOG.md](./CHANGELOG.md) — the tag-triggered workflow takes the release notes out of it.
 

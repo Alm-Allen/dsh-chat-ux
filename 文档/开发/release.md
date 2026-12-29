@@ -7,7 +7,7 @@
 1. 从最新 `main` 开始，`git status` 只应有本次要发布的改动；核对 `git remote -v` 的 `origin` 是 `Alm-Allen/dsh-chat-ux`，并且远程 main 是预期基线、目标标签不存在。
 2. 按最小 semver 增量更新 `package.json` 的 `version`。本仓库不跟踪 `package-lock.json`，不要改被忽略的 `pnpm-lock.yaml`。
 3. 在 `CHANGELOG.md` 顶部添加 `## [X.Y.Z] - YYYY-MM-DD` 条目，正文直接写给使用者看；工作流按标题里的版本号抽取这一段。同步中英文 README 的安装标签和受影响的业务/开发文档。
-4. 全新克隆没有 `node_modules` 与 `scripts/wrap-client.cjs`，不要直接构建（`npm run build` 第一步会清空已提交的 `dist/`）。先按[本地开发](<本地开发.md>)备齐依赖。
+4. 全新克隆没有 `node_modules`，装依赖前不要直接构建（`npm run build` 第一步会清空已提交的 `dist/`）。先按[本地开发](<本地开发.md>)执行 `pnpm install`。
 5. 依次运行并通过：
 
 ```powershell
