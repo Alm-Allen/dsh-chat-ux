@@ -8183,6 +8183,7 @@ exports.installTimelineSection = installTimelineSection;
 const jsx_runtime_1 = require("react/jsx-runtime");
 const react_1 = require("react");
 const dsh_client_ui_primitives_1 = require("@deepseek-ai/dsh-client-ui-primitives");
+const draft_1 = require("./draft");
 const task_progress_1 = require("./task-progress");
 function installTimelineSection(slots, forms, locale) {
     const name = "conversation.session.panel.section";
@@ -8199,8 +8200,7 @@ function installTimelineSection(slots, forms, locale) {
             const todos = useProjection("todos");
             const tree = view?.trees.find(tree => tree.id === view.activeTreeId);
             const summary = (0, react_1.useMemo)(() => tree ? (0, task_progress_1.measureTasks)(tree.tasks) : null, [tree]);
-            const draft = useSession(session => session.blank && !session.running &&
-                !session.awaitingFirstTurn && session.pendingSubmissions.length === 0);
+            const draft = useSession(draft_1.canRemoveDraft);
             const preferences = (0, react_1.useSyncExternalStore)(subscribe, read);
             const zh = chinese();
             const labels = zh ? chineseStatus : englishStatus;
@@ -8289,6 +8289,16 @@ function TaskRow({ branch, labels }) {
     if (!branch.children.length)
         return (0, jsx_runtime_1.jsx)("li", { title: title, "aria-label": title, children: content });
     return (0, jsx_runtime_1.jsxs)("li", { children: [(0, jsx_runtime_1.jsxs)("button", { type: "button", title: title, "aria-label": title, "aria-expanded": expanded, onClick: () => setManual(!expanded), children: [content, (0, jsx_runtime_1.jsx)(Chevron, { expanded: expanded })] }), expanded && (0, jsx_runtime_1.jsx)("ul", { children: branch.children.map(child => (0, jsx_runtime_1.jsx)(TaskRow, { branch: child, labels: labels }, child.task.id)) })] });
+}
+    };
+
+    __registry["chat/timeline/draft.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.canRemoveDraft = canRemoveDraft;
+// 与原生任务栏一致：首轮开始前，收件箱里仍可能有尚未结算的输入
+function canRemoveDraft(session) {
+    return session.blank && !session.running && !session.awaitingFirstTurn && !session.inbox.hasUnsettled;
 }
     };
 

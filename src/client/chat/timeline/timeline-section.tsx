@@ -7,6 +7,7 @@ import type {ReactElement} from "react"
 import type {LocaleLike} from "../../settings/settings-scope"
 import type {ConfigFormsReader} from "../cache-hit/cache-hit-pill"
 import type {SlotsService} from "../file-mutation/file-mutation-row"
+import {canRemoveDraft, type DraftSession} from "./draft"
 import {measureTasks, type ProgressBranch, type TimelineTask} from "./task-progress"
 
 export function installTimelineSection(slots: SlotsService, forms: ConfigFormsReader, locale: () => LocaleLike | undefined): void {
@@ -24,8 +25,7 @@ export function installTimelineSection(slots: SlotsService, forms: ConfigFormsRe
             const todos = useProjection("todos")
             const tree = view?.trees.find(tree => tree.id === view.activeTreeId)
             const summary = useMemo(() => tree ? measureTasks(tree.tasks) : null, [tree])
-            const draft = useSession(session => session.blank && !session.running &&
-                !session.awaitingFirstTurn && session.pendingSubmissions.length === 0)
+            const draft = useSession(canRemoveDraft)
             const preferences = useSyncExternalStore(subscribe, read)
             const zh = chinese()
             const labels = zh ? chineseStatus : englishStatus
@@ -89,12 +89,7 @@ interface SectionProps {
         activeTreeId: string | null
         trees: readonly {id: string, title: string, tasks: readonly TimelineTask[]}[]
     } | undefined
-    useSession(select: (session: {
-        blank: boolean
-        running: boolean
-        awaitingFirstTurn: boolean
-        pendingSubmissions: readonly unknown[]
-    }) => boolean): boolean
+    useSession(select: (session: DraftSession) => boolean): boolean
 }
 
 const nativeBar = ':scope > [data-composer-seat] [data-slot="conversation.input.dock"] section[data-current-tree] > [data-status]'
