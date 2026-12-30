@@ -58,7 +58,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.3.0",
+    "@deepseek-ai/cordis": "^4.3.1-alpha.1",
+    "@deepseek-ai/schemastery": "^3.21.1-alpha.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -68,7 +69,8 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.3.0",
+    "@deepseek-ai/cordis": "4.3.1-alpha.1",
+    "@deepseek-ai/schemastery": "3.21.1-alpha.1",
     "@types/node": "^24.19.5",
     "@types/react": "~19.3",
     "@types/react-dom": "~19.3",
@@ -95,8 +97,5 @@
     "react",
     "glassmorphism",
     "ui-animation"
-  ],
-  "dependencies": {
-    "@deepseek-ai/schemastery": "^3.21.0"
-  }
+  ]
 }
