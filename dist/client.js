@@ -65,6 +65,7 @@ const settings_scope_1 = require("./settings/settings-scope");
 const transcript_default_1 = require("./settings/transcript-default");
 const styles_1 = require("./styles");
 const timeline_section_1 = require("./chat/timeline/timeline-section");
+const compact_1 = require("./chat/compact/compact");
 /**
  * 必须的客户端服务：slots 承载插件管理页那个座位，configForms 提供这个插件的配置表单。
  * 后者由 @deepseek-ai/dsh-client-ui-settings 提供，而它自己声明了 remote 与 remote.settings，
@@ -172,6 +173,14 @@ function apply(ctx) {
         syncAutoFold();
         syncFollow();
     };
+    // 简洁档外壳只在原生工作步骤展示为 compact 时开启；设置与文案由它自己订阅
+    ctx.effect(() => (0, compact_1.installCompactShell)({
+        slots: services.slots,
+        chatSettings,
+        getLocale: () => ctx.get("locale"),
+        liveDiff: () => settings.liveDiff,
+        followOn: () => settings.followOn,
+    }), "dsh-chat-ux: compact shell");
     syncSettings();
     ctx.effect(() => scope.subscribe(() => {
         syncSettings();
@@ -3966,6 +3975,7 @@ const scheduler_1 = require("../motion/scheduler");
 const follow_probe_styles_1 = require("./follow-probe-styles");
 const follow_step_1 = require("./follow-step");
 const reader_intent_1 = require("./reader-intent");
+const compact_styles_1 = require("../compact/compact-styles");
 /**
  * 主会话和过程组各自记住读者是否在看末尾，只在探针出现、尺寸变化、跟随属性恢复和开合收尾时请求追赶
  */
@@ -4139,6 +4149,10 @@ function installCallAppearFollow() {
             pausedScrollerSet.add(innerBody);
         const upward = event instanceof WheelEvent ? event.deltaY < 0
             : event instanceof KeyboardEvent && ["ArrowUp", "PageUp", "Home"].includes(event.key);
+        // 分发到轮次滚动区的消息，在 light DOM 中仍是聊天列的子节点。
+        if (upward && event.composedPath().some(node => node instanceof HTMLElement
+            && node.hasAttribute(compact_styles_1.COMPACT_BODY_ATTRIBUTE) && node.scrollTop > 0))
+            return;
         for (const port of portByScrollerMap.values()) {
             const { scroller } = port;
             if (!scroller.contains(target) && !(event instanceof KeyboardEvent && target === document.body))
@@ -4846,6 +4860,180 @@ const SNAP_PX = 0.5;
 const MAX_TRAIL_PX = 240;
     };
 
+    __registry["chat/compact/compact-styles.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.COMPACT_SECTION_CSS = exports.COMPACT_SHELL_CSS = exports.ONLY_THINKING_SELECTOR = exports.COMPACT_TIMER_ATTRIBUTE = exports.COMPACT_MOTION_ATTRIBUTE = exports.COMPACT_HEAD_ATTRIBUTE = exports.COMPACT_BODY_ATTRIBUTE = exports.COMPACT_FLOW_ATTRIBUTE = exports.COMPACT_MODE_EVENT = exports.COMPACT_SELECTOR = exports.COMPACT_ATTRIBUTE = void 0;
+exports.isInsideCompact = isInsideCompact;
+exports.formatCompactElapsed = formatCompactElapsed;
+/** 只改变简洁档的流程排版。消息和过程组仍由原生渲染器持有。 */
+exports.COMPACT_ATTRIBUTE = "data-chat-ux-compact";
+// 该标记的选择器形式
+exports.COMPACT_SELECTOR = `[${exports.COMPACT_ATTRIBUTE}]`;
+// 简洁档切换时派发的文档事件，让原生折叠模块重新收敛
+exports.COMPACT_MODE_EVENT = "dsh-chat-ux-compact-change";
+exports.COMPACT_FLOW_ATTRIBUTE = "data-chat-ux-compact-flow";
+exports.COMPACT_BODY_ATTRIBUTE = "data-chat-ux-compact-body";
+exports.COMPACT_HEAD_ATTRIBUTE = "data-chat-ux-compact-head";
+exports.COMPACT_MOTION_ATTRIBUTE = "data-chat-ux-compact-motion";
+exports.COMPACT_TIMER_ATTRIBUTE = "data-chat-ux-compact-timer";
+exports.ONLY_THINKING_SELECTOR = '[data-chat-group-key]:has([data-chat-group-part="reasoning"]):not(:has([data-step-process-content] > [data-chat-flow-key]:not([data-chat-group-part="reasoning"])))';
+/**
+ * 元素是否处在简洁档标记内；折叠模块据此让开原生自动开合。
+ */
+function isInsideCompact(element) {
+    return element.closest(exports.COMPACT_SELECTOR) !== null;
+}
+/**
+ * 把毫秒格式化为简洁档耗时：不足一分钟只写秒，超过一分钟写分和秒。
+ * 文案与宿主 duration.compactSeconds / compactMinutes 的中英文一致。
+ */
+function formatCompactElapsed(elapsedMs, chinese) {
+    const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    if (minutes > 0)
+        return chinese ? `${minutes}分${seconds}秒` : `${minutes}m${seconds}s`;
+    return chinese ? `${seconds}秒` : `${seconds}s`;
+}
+exports.COMPACT_SHELL_CSS = `
+/* 只有成功接上轮次头后才把底部状态让给它，保留宿主的无障碍播报。 */
+html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [data-chat-running] {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: 0 !important;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [data-chat-running] > :not([role="status"]) {
+  display: none !important;
+}
+
+/* 同段共用一根纵向滚动条，不再套第二个限高的步骤组。 */
+html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [slot^="dsh-body-"] [data-step-process-body] {
+  max-height: none;
+  overflow: visible;
+  scrollbar-gutter: auto;
+  mask-image: none;
+}
+
+html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [data-chat-steering-batch="start"] {
+  --dsh-chat-flow-gap: 16px;
+}
+
+/* 单纯思考不独占一行；工具摘要及其原生开关仍可用。 */
+html[data-chat-ux-compact] [data-chat-ux-compact-flow] > ${exports.ONLY_THINKING_SELECTOR} {
+  display: none !important;
+}
+/* 简洁档完全不展示思考；历史展开也不会露出思考正文 */
+html[data-chat-ux-compact] [data-variant="think"],
+html[data-chat-ux-compact] [data-chat-group-part="reasoning"] {
+  display: none !important;
+}
+
+/* 组内首个成员若是被隐藏的思考，去掉下一项为它预留的顶部间隔 */
+html[data-chat-ux-compact] [data-step-process-content] > [data-chat-group-part="reasoning"]:first-child + [data-chat-flow-key] {
+  margin-top: 0 !important;
+}
+`;
+// 仅注入聊天流的投影层，避免被宿主的行距、按钮和折叠样式影响。
+exports.COMPACT_SECTION_CSS = `
+section { display: contents; }
+[hidden]:not([hidden="until-found"]) { display: none !important; }
+[data-chat-ux-compact-head] {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: 6px;
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  cursor: pointer;
+  text-align: left;
+  user-select: none;
+}
+[data-chat-ux-compact-head]:is(:hover,:focus-visible) { color: var(--dsw-alias-label-secondary); }
+[data-chat-ux-compact-head]::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline: 3px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(-45deg);
+}
+[data-chat-ux-compact-head][aria-expanded="true"]::after { transform: rotate(45deg); }
+[data-chat-ux-compact-head][data-live]:not(:hover):not(:focus-visible)::after { display: none; }
+[data-chat-ux-compact-motion] {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+[data-chat-ux-compact-timer] {
+  flex: none;
+  padding-left: 8px;
+  color: inherit;
+  font-family: var(--ds-font-family-code);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  opacity: 0.72;
+  white-space: nowrap;
+}
+[data-chat-ux-compact-body] {
+  min-width: 0;
+  max-height: min(400px, 50vh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: auto;
+  scrollbar-gutter: stable;
+  overflow-anchor: none;
+}
+[data-chat-ux-compact-body][hidden="until-found"] { height: 0; overflow: clip; }
+[data-chat-ux-compact-body] > div { display: flex; flex-direction: column; min-width: 0; }
+slot::slotted([slot^="dsh-body-"]) { flex: none; min-width: 0; }
+
+/* 全局滚动条伪元素规则不穿透投影层。沿用宿主的主题色、轨道间距和宽度。 */
+@supports not selector(::-webkit-scrollbar) {
+  [data-chat-ux-compact-body] {
+    scrollbar-width: thin;
+    scrollbar-color: var(--dsh-scrollbar-thumb) transparent;
+  }
+}
+[data-chat-ux-compact-body]::-webkit-scrollbar {
+  width: var(--dsh-scrollbar-width, 5px);
+  height: var(--dsh-scrollbar-width, 5px);
+}
+[data-chat-ux-compact-body]::-webkit-scrollbar-track {
+  margin-block: var(--dsh-scrollbar-track-margin, 0px);
+  background: transparent;
+}
+[data-chat-ux-compact-body]::-webkit-scrollbar-thumb {
+  border: var(--dsh-scrollbar-thumb-border, 0px) solid transparent;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--dsh-scrollbar-thumb);
+  background-clip: content-box;
+}
+@media (hover: hover) {
+  [data-chat-ux-compact-body]::-webkit-scrollbar-thumb:hover {
+    background-color: var(--dsh-scrollbar-thumb-hover);
+  }
+}
+[data-chat-ux-compact-body]::-webkit-scrollbar-corner { background: transparent; }
+`;
+    };
+
     __registry["chat/fold/fold-observers.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -4861,6 +5049,7 @@ exports.createFoldWatch = createFoldWatch;
  * closest 只是几层祖先的事，querySelectorAll 要遍历整篇文档，同样的活差着一个量级
  */
 const scheduler_1 = require("../motion/scheduler");
+const compact_styles_1 = require("../compact/compact-styles");
 const dom_contract_1 = require("../../dom-contract");
 /**
  * 组根上的标记：这个组的组头此刻带着实时细节（标准或详细两档，且这一段过程还没结束）。
@@ -4911,6 +5100,8 @@ function createFoldWatch(sync) {
             // 变化落在哪个节点上，就顺着它往上找一次，行、组与程序行一次问出来
             const target = record.target;
             const changedElement = target instanceof Element ? target : target.parentElement;
+            if (changedElement?.closest(`[${compact_styles_1.COMPACT_HEAD_ATTRIBUTE}]`))
+                continue;
             const anchor = changedElement?.closest(ANCHOR_SELECTOR) ?? null;
             const row = anchor !== null && anchor.matches(dom_contract_1.THINK_ROW_SELECTOR) ? anchor : null;
             const group = anchor !== null && anchor.matches(dom_contract_1.PROCESS_GROUP_SELECTOR) ? anchor : null;
@@ -5026,6 +5217,7 @@ exports.installProcessFold = installProcessFold;
 const dom_contract_1 = require("../../dom-contract");
 const fold_observers_1 = require("./fold-observers");
 const programmatic_toggle_1 = require("./programmatic-toggle");
+const compact_styles_1 = require("../compact/compact-styles");
 // 组头那个开合控件
 const HEADER_SELECTOR = "button[data-process-activity]";
 // dsh 把组头标签与实时细节接起来用的分隔符，中英文都是它（message.turnProcess.separator）
@@ -5076,6 +5268,8 @@ function installProcessFold(deferCollapse) {
         for (const group of groups) {
             if (!group.isConnected)
                 continue;
+            // 简洁档只接管标题，程序和工具仍沿用原来的开合、手动选择和滚动保护。
+            const compact = (0, compact_styles_1.isInsideCompact)(group);
             // 官方正在折叠或展开这一行，这一行的开合归它的批量动画管
             if (group.closest(dom_contract_1.MOTION_ROW_SELECTOR) !== null)
                 continue;
@@ -5091,15 +5285,21 @@ function installProcessFold(deferCollapse) {
             // 读者选了「下次发送时收起」：运行中照旧展开，结束后不抢收，那一次留给官方
             if (phase === CLOSED && deferCollapse())
                 continue;
-            // 带实时细节的档位把这一段的细节接在组头标签后面，而那一段正是组内思考行正在出的字，组体开着时
-            // 两处一起出字。detail 与标签在同一个文本节点里，CSS 切不开，所以把标签那半截单独写到属性上，
-            // 样式表在组体展开时用它替掉整段文本
-            const headerText = header.textContent ?? "";
+            // 实时细节和标签同处一个文本节点；组体展开时只显示前半段，避免和组内思考重复。
+            const headerText = compact ? "" : header.textContent ?? "";
             const separatorAt = headerText.indexOf(DETAIL_SEPARATOR);
             const detailed = separatorAt >= 0;
-            group.toggleAttribute(fold_observers_1.LIVE_DETAIL_ATTRIBUTE, detailed);
-            group.toggleAttribute(OPEN_ATTRIBUTE, !body.hasAttribute("hidden"));
-            if (detailed) {
+            group.toggleAttribute(fold_observers_1.LIVE_DETAIL_ATTRIBUTE, compact || detailed);
+            group.toggleAttribute(OPEN_ATTRIBUTE, !compact && !body.hasAttribute("hidden"));
+            if (compact) {
+                header.removeAttribute(LABEL_ATTRIBUTE);
+                header.style.removeProperty(LABEL_SPREAD_PROPERTY);
+                header.removeAttribute(LABEL_NAME_ATTRIBUTE);
+                // 成员挂在折叠体内，等第一条可见工作行到达再打开。
+                if (phase === dom_contract_1.RUNNING_STATE && !body.querySelector('[data-chat-flow-kind]:not([data-chat-group-part="reasoning"])'))
+                    continue;
+            }
+            else if (detailed) {
                 const label = headerText.slice(0, separatorAt);
                 // 这条路径每个扫描帧都会走到，值没变就别写：同值写入也要让 ::after 的 content 重新解析一遍。
                 // 两个属性各守各的，非实时细节那一支只摘 LABEL_NAME_ATTRIBUTE，两者可能一有一无
@@ -5170,6 +5370,11 @@ function installProcessFold(deferCollapse) {
     };
     document.addEventListener("click", rememberReaderTouched, true);
     document.addEventListener("keydown", rememberReaderTouched, true);
+    const syncAllGroups = () => {
+        syncGroups(document.querySelectorAll(dom_contract_1.PROCESS_GROUP_SELECTOR));
+    };
+    // 模式切换时立即重算组头与开合，保留本阶段的读者选择。
+    document.addEventListener(compact_styles_1.COMPACT_MODE_EVENT, syncAllGroups);
     // 装好之后先全量收敛一遍：页面里躺着的那些组也要归位
     syncGroups(document.querySelectorAll(dom_contract_1.PROCESS_GROUP_SELECTOR));
     return {
@@ -5177,6 +5382,7 @@ function installProcessFold(deferCollapse) {
         dispose: () => {
             document.removeEventListener("click", rememberReaderTouched, true);
             document.removeEventListener("keydown", rememberReaderTouched, true);
+            document.removeEventListener(compact_styles_1.COMPACT_MODE_EVENT, syncAllGroups);
         },
     };
 }
@@ -5368,6 +5574,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.installReasoningFold = installReasoningFold;
 const dom_contract_1 = require("../../dom-contract");
 const programmatic_toggle_1 = require("./programmatic-toggle");
+const compact_styles_1 = require("../compact/compact-styles");
 /**
  * 给整页安装思考行展开。sync 把给到的这些行拉回该有的样子，由共用的观察者每帧调一次；
  * dispose 撤掉这一块的监听与收敛
@@ -5389,12 +5596,14 @@ function installReasoningFold() {
             // 这个阶段里读者已经决定过这一行的状态，别碰它
             if (touchedPhaseMap.get(row) === phase)
                 continue;
-            if (row.hasAttribute("data-expanded") === (phase === dom_contract_1.RUNNING_STATE))
+            // 切入简洁档时收回之前自动打开的正文，切回时同一阶段仍能重新展开。
+            const expand = phase === dom_contract_1.RUNNING_STATE && !(0, compact_styles_1.isInsideCompact)(row);
+            if (row.hasAttribute("data-expanded") === expand)
                 continue;
-            // 一次没引起变化的点击，下一次也不会引起变化
-            if (attemptedPhaseMap.get(row) === phase)
+            const attempt = expand ? "open" : "close";
+            if (attemptedPhaseMap.get(row) === attempt)
                 continue;
-            attemptedPhaseMap.set(row, phase);
+            attemptedPhaseMap.set(row, attempt);
             // 控件是哪种取决于 dsh 怎么配置这个展开区：expandOnRowClick 为真时整行就是按钮，否则是左侧那个
             // chevron。「第一个像按钮的后代」同时覆盖两种，不必依赖这一次构建选了哪一种
             const control = row.querySelector(`[role="button"], button`);
@@ -5420,10 +5629,17 @@ function installReasoningFold() {
         const row = target.closest(dom_contract_1.THINK_ROW_SELECTOR);
         if (row === null)
             return;
+        if ((0, compact_styles_1.isInsideCompact)(row))
+            return;
         touchedPhaseMap.set(row, row.getAttribute("data-state") ?? "");
     };
     document.addEventListener("click", rememberReaderTouched, true);
     document.addEventListener("keydown", rememberReaderTouched, true);
+    const syncAllRows = () => {
+        syncRows(document.querySelectorAll(dom_contract_1.THINK_ROW_SELECTOR));
+    };
+    // 模式切换不改变读者手动设置的开合。
+    document.addEventListener(compact_styles_1.COMPACT_MODE_EVENT, syncAllRows);
     // 装好之后先全量收敛一遍：页面里躺着的那些行也要归位
     syncRows(document.querySelectorAll(dom_contract_1.THINK_ROW_SELECTOR));
     return {
@@ -5431,6 +5647,7 @@ function installReasoningFold() {
         dispose: () => {
             document.removeEventListener("click", rememberReaderTouched, true);
             document.removeEventListener("keydown", rememberReaderTouched, true);
+            document.removeEventListener(compact_styles_1.COMPACT_MODE_EVENT, syncAllRows);
         },
     };
 }
@@ -7799,6 +8016,7 @@ const follow_probe_styles_1 = require("./chat/follow/follow-probe-styles");
 const fold_motion_styles_1 = require("./chat/fold/fold-motion-styles");
 const timeline_styles_1 = require("./chat/timeline/timeline-styles");
 const team_toggle_1 = require("./chat/team-toggle");
+const compact_styles_1 = require("./chat/compact/compact-styles");
 // 注入样式表的固定 id，用于卸载和排查
 exports.STYLE_ID = "dsh-chat-ux-style";
 // 聊天区样式表
@@ -7893,7 +8111,7 @@ exports.CHAT_AREA_CSS = `/* dsh-chat-ux —— 聊天区 */
  * 注入的那一张样式表：本插件拥有的常驻规则，按下面的顺序拼起来。
  * 加了带 CSS 的特性，把它的 CSS 加进这张清单，入口只认这一处，不再自己拼
  */
-exports.ALL_CSS = [exports.CHAT_AREA_CSS, follow_probe_styles_1.FOLLOW_PROBE_CSS, send_flight_styles_1.SEND_FLIGHT_CSS, ramp_1.RAMP_TONE_CSS, reel_styles_1.REEL_CSS, program_count_styles_1.PROGRAM_COUNT_CSS, config_card_styles_1.CARD_CSS, caret_motion_styles_1.CARET_MOTION_CSS, cache_hit_styles_1.CACHE_HIT_CSS, context_meter_styles_1.CONTEXT_METER_CSS, file_mutation_styles_1.FILE_MUTATION_CSS, fold_motion_styles_1.FOLD_MOTION_CSS, composer_scroll_styles_1.COMPOSER_SCROLL_CSS, timeline_styles_1.TIMELINE_CSS, team_toggle_1.TEAM_CSS].join("\n");
+exports.ALL_CSS = [exports.CHAT_AREA_CSS, follow_probe_styles_1.FOLLOW_PROBE_CSS, send_flight_styles_1.SEND_FLIGHT_CSS, ramp_1.RAMP_TONE_CSS, reel_styles_1.REEL_CSS, program_count_styles_1.PROGRAM_COUNT_CSS, config_card_styles_1.CARD_CSS, caret_motion_styles_1.CARET_MOTION_CSS, cache_hit_styles_1.CACHE_HIT_CSS, context_meter_styles_1.CONTEXT_METER_CSS, file_mutation_styles_1.FILE_MUTATION_CSS, fold_motion_styles_1.FOLD_MOTION_CSS, composer_scroll_styles_1.COMPOSER_SCROLL_CSS, timeline_styles_1.TIMELINE_CSS, team_toggle_1.TEAM_CSS, compact_styles_1.COMPACT_SHELL_CSS].join("\n");
     };
 
     __registry["chat/send-flight/send-flight-styles.js"] = function (module, exports, require) {
@@ -8460,6 +8678,2253 @@ function measureTasks(tasks) {
 }
 const statusOrder = ["active", "blocked", "paused", "pending", "done"];
 const remainingParts = ["active", "pending", "blocked"];
+    };
+
+    __registry["chat/compact/compact.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.installCompactShell = installCompactShell;
+const activity_1 = require("./activity");
+const motion_1 = require("./motion");
+const turn_plan_1 = require("./turn-plan");
+const whale_playback_1 = require("./whale-playback");
+const compact_styles_1 = require("./compact-styles");
+/**
+ * 退出简洁档时清理组头、计时与共享粒子图集。
+ */
+function installCompactShell(options) {
+    const locale = options.getLocale();
+    let disposed = false;
+    let mount = null;
+    let mountedChinese = null;
+    function sync() {
+        if (disposed)
+            return;
+        const wanted = options.chatSettings.getSnapshot().value?.transcriptView === "compact";
+        const chinese = isChineseLocale(locale);
+        if (!wanted) {
+            if (mount === null)
+                return;
+            mount.dispose();
+            mount = null;
+            mountedChinese = null;
+            document.dispatchEvent(new Event(compact_styles_1.COMPACT_MODE_EVENT));
+            return;
+        }
+        if (mount !== null && mountedChinese === chinese)
+            return;
+        mount?.dispose();
+        // 先让折叠模块清除标准档的标题替换，再接管本轮。
+        document.documentElement.setAttribute(compact_styles_1.COMPACT_ATTRIBUTE, "");
+        document.dispatchEvent(new Event(compact_styles_1.COMPACT_MODE_EVENT));
+        mount = mountCompactDom(options, chinese);
+        mountedChinese = chinese;
+    }
+    const stopSettings = options.chatSettings.subscribe(sync);
+    const stopLocale = locale?.subscribe(sync) ?? null;
+    sync();
+    return () => {
+        if (disposed)
+            return;
+        disposed = true;
+        stopSettings();
+        stopLocale?.();
+        mount?.dispose();
+        mount = null;
+        document.dispatchEvent(new Event(compact_styles_1.COMPACT_MODE_EVENT));
+    };
+}
+function isChineseLocale(locale) {
+    const active = locale?.getSnapshot().active;
+    if (typeof active === "string" && active !== "")
+        return active.toLowerCase().startsWith("zh");
+    if (typeof navigator === "undefined")
+        return false;
+    return navigator.language.toLowerCase().startsWith("zh");
+}
+const FLOW = '[data-slot="conversation.chat.flow"]';
+const SESSION = "data-conversation-session";
+const TURN_CONTROL = '[data-chat-flow-kind="turn-process"]';
+const NATIVE_CONTROL = "button[data-turn-process]";
+function mountCompactDom(options, chinese) {
+    const playback = (0, whale_playback_1.createWhalePlayback)();
+    const flows = new Map();
+    const refresh = (flow) => {
+        const sessionId = flow.closest(`[${SESSION}]`)?.getAttribute(SESSION);
+        let current = flows.get(flow);
+        if (current && (!flow.isConnected || current.sessionId !== sessionId)) {
+            current.dispose();
+            flows.delete(flow);
+            current = undefined;
+        }
+        if (!flow.isConnected || !sessionId)
+            return;
+        if (!current) {
+            current = projectFlow(flow, sessionId, options, chinese, playback);
+            if (!current)
+                return;
+            flows.set(flow, current);
+        }
+        current.sync();
+    };
+    const observer = new MutationObserver(records => {
+        const dirty = new Set();
+        for (const record of records) {
+            const target = record.target;
+            if (!(target instanceof HTMLElement))
+                continue;
+            if (record.attributeName === SESSION) {
+                for (const flow of target.querySelectorAll(FLOW))
+                    dirty.add(flow);
+                continue;
+            }
+            // 只处理顶层行增删、轮次落定与原生开关，正文逐字更新不重排整段历史。
+            if (target.matches(FLOW)) {
+                dirty.add(target);
+                continue;
+            }
+            if (record.attributeName === "aria-expanded" || record.attributeName === "disabled") {
+                if (!target.matches(NATIVE_CONTROL))
+                    continue;
+            }
+            const owner = target.closest(FLOW);
+            if (owner) {
+                if (record.type === "attributes" || target.closest(TURN_CONTROL))
+                    dirty.add(owner);
+                continue;
+            }
+            for (const node of record.addedNodes) {
+                if (!(node instanceof HTMLElement))
+                    continue;
+                if (node.matches(FLOW))
+                    dirty.add(node);
+                for (const flow of node.querySelectorAll(FLOW))
+                    dirty.add(flow);
+            }
+        }
+        for (const flow of flows.keys())
+            if (!flow.isConnected)
+                dirty.add(flow);
+        for (const flow of dirty)
+            refresh(flow);
+    });
+    observer.observe(document.documentElement, {
+        subtree: true, childList: true,
+        attributeFilter: [SESSION, "data-chat-empty", "data-chat-turn", "data-chat-group-key", "data-holding", "aria-expanded", "disabled"],
+    });
+    for (const flow of document.querySelectorAll(FLOW))
+        refresh(flow);
+    return { dispose() {
+            observer.disconnect();
+            for (const item of flows.values())
+                item.dispose();
+            flows.clear();
+            playback.dispose();
+            document.documentElement.removeAttribute(compact_styles_1.COMPACT_ATTRIBUTE);
+        } };
+}
+/** 只调整浏览器的分发位置。React 仍然能在同一个父节点增删、复用消息，选择和复制也用原件。 */
+function projectFlow(flow, sessionId, options, chinese, playback) {
+    if (!flow.attachShadow || flow.querySelector(":scope > [slot]"))
+        return undefined;
+    if (flow.shadowRoot && !flow.shadowRoot.querySelector("slot[data-chat-ux-default]"))
+        return undefined;
+    let root;
+    try {
+        root = flow.shadowRoot ?? flow.attachShadow({ mode: "open" });
+    }
+    catch {
+        return undefined;
+    }
+    const style = document.createElement("style");
+    style.textContent = compact_styles_1.COMPACT_SECTION_CSS + motion_1.COMPACT_MOTION_CSS;
+    // 默认槽不带名字。退出简洁档后只留它原序透传全部原生行，包括将来追加的消息。
+    const original = document.createElement("slot");
+    original.setAttribute("data-chat-ux-default", "");
+    root.replaceChildren(style, original);
+    flow.setAttribute(compact_styles_1.COMPACT_FLOW_ATTRIBUTE, "");
+    const sections = new Map();
+    const assigned = new Set();
+    const completed = new WeakMap();
+    const settledThinking = new WeakSet();
+    let sequence = 0;
+    let live;
+    let clock;
+    const sync = () => {
+        const elements = Array.from(flow.children);
+        const rows = elements.map((element) => {
+            const groupKey = element.dataset.chatGroupKey ?? "";
+            // 历史纯思考组不应留下一个展开后空白的段。活动组可能随后追加工具，不能缓存。
+            const onlyThinking = !!groupKey && (settledThinking.has(element) || element.matches(compact_styles_1.ONLY_THINKING_SELECTOR));
+            if (onlyThinking && !element.querySelector("button[data-process-activity] [data-shimmer]")) {
+                settledThinking.add(element);
+            }
+            return {
+                kind: element.dataset.chatFlowKind ?? "",
+                turn: element.dataset.chatTurn ?? "",
+                nodeKey: element.dataset.chatNodeKey ?? "",
+                groupKey, onlyThinking,
+                process: element.hasAttribute("data-turn-process-member"),
+                empty: element.hasAttribute("data-chat-empty"),
+            };
+        });
+        const parts = (0, turn_plan_1.planTurnSections)(rows, (row, replies, index) => {
+            const control = elements[index];
+            if (!control)
+                return {};
+            const cached = completed.get(control);
+            if (!row.empty && cached)
+                return cached;
+            const info = (0, activity_1.readTurnInfo)(options.slots, sessionId, row.nodeKey, replies);
+            if (!row.empty && info.answerKey !== undefined)
+                completed.set(control, info);
+            return info;
+        });
+        // 首个控制行到达前暂借运行标记；holding 仅占位，不是下一轮。
+        const status = elements.findIndex(row => row.matches("[data-chat-running]:not([data-holding])"));
+        if (status >= 0 && !parts.some(part => part.live) && rows[status - 1]?.kind !== "turn-tail") {
+            parts.push({ control: status, start: status + 1, end: status + 1, live: true, info: {} });
+        }
+        const used = new Set();
+        const placements = new Map();
+        let previous = original;
+        let after = "";
+        let cursor = 0;
+        let running = false;
+        for (const part of parts) {
+            const control = elements[part.control];
+            const anchor = elements[part.start - 1];
+            if (!control || !anchor)
+                continue;
+            const first = control === anchor;
+            const start = first ? part.control : part.start;
+            for (; cursor < start; cursor++) {
+                const row = elements[cursor];
+                if (row && after)
+                    placements.set(row, after);
+            }
+            let section = sections.get(anchor);
+            if (!section) {
+                section = createSection(++sequence, chinese);
+                sections.set(anchor, section);
+            }
+            used.add(anchor);
+            if (previous.nextSibling !== section.element)
+                previous.after(section.element);
+            previous = section.element;
+            if (first)
+                placements.set(control, section.title.name);
+            for (cursor = part.start; cursor < part.end; cursor++) {
+                const row = elements[cursor];
+                if (row)
+                    placements.set(row, section.slot.name);
+            }
+            after = section.after.name;
+            const native = first && !part.live ? control.querySelector(NATIVE_CONTROL) : null;
+            const liveNow = part.live && !elements[part.end]?.hasAttribute("data-holding");
+            if (live?.section === section && !liveNow) {
+                live.dispose();
+                live = undefined;
+            }
+            section.update(liveNow, native, part.info.interrupted === true);
+            if (!liveNow)
+                continue;
+            running = true;
+            if (clock?.control !== control)
+                clock = { control, start: part.info.startTime ?? Date.now() };
+            if (live?.section !== section) {
+                live?.dispose();
+                live = mountLiveHeader(section, clock.start, options, sessionId, chinese, playback);
+            }
+            live.group(rows[part.end - 1]?.groupKey ?? "");
+        }
+        for (; cursor < elements.length; cursor++) {
+            const row = elements[cursor];
+            if (row && after)
+                placements.set(row, after);
+        }
+        if (!running) {
+            live?.dispose();
+            live = undefined;
+            clock = undefined;
+        }
+        for (const [anchor, section] of sections) {
+            if (used.has(anchor))
+                continue;
+            section.element.remove();
+            sections.delete(anchor);
+        }
+        for (const row of assigned) {
+            if (placements.has(row))
+                continue;
+            row.removeAttribute("slot");
+            assigned.delete(row);
+        }
+        for (const [row, name] of placements) {
+            if (row.slot !== name)
+                row.slot = name;
+            assigned.add(row);
+        }
+    };
+    return { sessionId, sync, dispose() {
+            live?.dispose();
+            for (const row of assigned)
+                row.removeAttribute("slot");
+            root.replaceChildren(original);
+            flow.removeAttribute(compact_styles_1.COMPACT_FLOW_ATTRIBUTE);
+        } };
+}
+function createSection(id, chinese) {
+    const element = document.createElement("section");
+    const title = document.createElement("slot");
+    title.name = `dsh-title-${id}`;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute(compact_styles_1.COMPACT_HEAD_ATTRIBUTE, "");
+    const body = document.createElement("div");
+    body.id = `dsh-compact-body-${id}`;
+    body.setAttribute(compact_styles_1.COMPACT_BODY_ATTRIBUTE, "");
+    button.setAttribute("aria-controls", body.id);
+    const content = document.createElement("div");
+    const slot = document.createElement("slot");
+    slot.name = `dsh-body-${id}`;
+    content.append(slot);
+    body.append(content);
+    const after = document.createElement("slot");
+    after.name = `dsh-after-${id}`;
+    element.append(title, button, body, after);
+    let mode;
+    let nativeButton = null;
+    const setOpen = (open) => {
+        if (button.getAttribute("aria-expanded") === String(open) && body.hasAttribute("hidden") !== open)
+            return;
+        if (open)
+            body.removeAttribute("hidden");
+        else
+            body.setAttribute("hidden", "until-found");
+        button.setAttribute("aria-expanded", String(open));
+    };
+    button.onclick = () => setOpen(body.hasAttribute("hidden"));
+    body.addEventListener("beforematch", () => {
+        if (nativeButton?.getAttribute("aria-expanded") === "false")
+            nativeButton.click();
+        setOpen(true);
+    });
+    return { element, title, button, body, content, slot, after,
+        update(active, native, interrupted) {
+            // 正常结束沿用原生时长按钮及其开合状态；插话使它不可用时，各段自己开合。
+            nativeButton = native && !native.disabled ? native : null;
+            const next = active ? "live" : nativeButton ? "native" : "closed";
+            if (next === "native")
+                setOpen(nativeButton?.getAttribute("aria-expanded") === "true");
+            const hideTitle = native !== null && !nativeButton;
+            if (mode === next && title.hidden === hideTitle)
+                return;
+            const changed = mode !== next;
+            mode = next;
+            title.hidden = hideTitle;
+            button.hidden = mode === "native";
+            button.toggleAttribute("data-live", active);
+            if (mode === "native")
+                return;
+            if (changed)
+                setOpen(active || interrupted);
+            if (!active)
+                button.textContent = native?.textContent?.trim() || (chinese ? "工作过程" : "Work details");
+        },
+    };
+}
+function mountLiveHeader(section, start, options, sessionId, chinese, playback) {
+    const { button, body, content } = section;
+    const line = document.createElement("span");
+    line.setAttribute(compact_styles_1.COMPACT_MOTION_ATTRIBUTE, "");
+    const timer = document.createElement("span");
+    timer.setAttribute(compact_styles_1.COMPACT_TIMER_ATTRIBUTE, "");
+    timer.setAttribute("aria-hidden", "true");
+    button.replaceChildren(line, timer);
+    const motion = (0, motion_1.mountCompactMotion)(line, start, playback);
+    const updateTime = () => {
+        timer.textContent = (0, compact_styles_1.formatCompactElapsed)(Math.max(1000, Date.now() - start), chinese);
+    };
+    updateTime();
+    const timerId = window.setInterval(updateTime, 1000);
+    let groupKey;
+    let stopActivity;
+    const idle = chinese ? "正在处理" : "Working";
+    // 仅跟随这一个运行段。拖动滚动条、滚轮回看时让位，读者回到底部后再跟随。
+    let following = true;
+    let lastTop = 0;
+    const onScroll = () => {
+        if (body.scrollHeight - body.clientHeight - body.scrollTop <= 1)
+            following = true;
+        else if (body.scrollTop < lastTop)
+            following = false;
+        lastTop = body.scrollTop;
+    };
+    const onWheel = (event) => {
+        if (event.deltaY < 0 && body.scrollTop > 0 && !event.ctrlKey)
+            following = false;
+    };
+    const size = new ResizeObserver(() => {
+        if (!following || !options.followOn() || body.hasAttribute("hidden"))
+            return;
+        if (body.scrollHeight - body.clientHeight - body.scrollTop > 1)
+            body.scrollTop = body.scrollHeight;
+        lastTop = body.scrollTop;
+    });
+    size.observe(content);
+    size.observe(body);
+    body.addEventListener("scroll", onScroll);
+    body.addEventListener("wheel", onWheel, { passive: true });
+    return { section,
+        group(key) {
+            if (groupKey === key)
+                return;
+            groupKey = key;
+            stopActivity?.();
+            stopActivity = undefined;
+            const clear = () => {
+                button.setAttribute("aria-label", idle);
+                motion.update({ kind: "idle", text: "", lineKey: "idle", onlyThinking: false });
+            };
+            if (!key)
+                return clear();
+            stopActivity = (0, activity_1.watchActivity)(options.slots, sessionId, key, chinese, options.liveDiff, frame => {
+                if (frame.kind === "closed")
+                    return clear();
+                button.setAttribute("aria-label", frame.text || idle);
+                motion.update(frame);
+            });
+        },
+        dispose() {
+            stopActivity?.();
+            size.disconnect();
+            body.removeEventListener("scroll", onScroll);
+            body.removeEventListener("wheel", onWheel);
+            window.clearInterval(timerId);
+            motion.dispose();
+            button.removeAttribute("aria-label");
+            button.replaceChildren();
+        }, };
+}
+    };
+
+    __registry["chat/compact/activity.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.readTurnInfo = readTurnInfo;
+exports.watchActivity = watchActivity;
+const file_intent_1 = require("./file-intent");
+const FLOW_SLOT = "conversation.chat.flow";
+/** 每轮只在结构变化时读控制行。宿主的 answerStep 才能区分阶段正文和真正的最终答复。 */
+function readTurnInfo(slots, sessionId, nodeKey, replies) {
+    if (!nodeKey)
+        return {};
+    try {
+        const entry = slots.entriesOfSlot(FLOW_SLOT)[0];
+        const hooks = recordOf(recordOf(entry?.inject?.(sessionId))?.keyedHooks);
+        const chatNode = hooks?.chatNode;
+        if (typeof chatNode !== "function")
+            return {};
+        const read = (key) => {
+            const source = sourceOf(chatNode(key));
+            return source && recordOf(readSnapshot(source));
+        };
+        const control = read(nodeKey);
+        const turn = recordOf(recordOf(control?.location)?.turn);
+        const startTime = nodeStartTime(control);
+        if (turn?.status !== "closed")
+            return { startTime };
+        const reason = recordOf(recordOf(recordOf(turn.end)?.data)?.reason)?.kind;
+        const interrupted = reason === "aborted" || reason === "interrupted" || reason === "error";
+        const answerStep = recordOf(control?.data)?.answerStep;
+        if (answerStep === null)
+            return { startTime, interrupted, answerKey: null };
+        if (typeof answerStep === "number") {
+            for (let i = replies.length - 1; i >= 0; i--) {
+                const key = replies[i];
+                if (key && recordOf(read(key)?.data)?.step === answerStep)
+                    return { startTime, interrupted, answerKey: key };
+            }
+        }
+        return { startTime, interrupted };
+    }
+    catch {
+        return {};
+    }
+}
+function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit) {
+    let disposed = false;
+    let busy = false;
+    let dirty = false;
+    let stopSlots;
+    let currentEntry;
+    let keyedHooks;
+    let groupSource;
+    let stopGroup;
+    const nodeSubscriptions = new Map();
+    const nodes = new Map();
+    let memberList;
+    let members = [];
+    let cachedTurn;
+    let cachedStartTime;
+    let lineSignature = "";
+    let lineSequence = 0;
+    let lineKey = "";
+    let lastFrame;
+    function fallbackDraft() {
+        // 短暂读不到快照不代表结束；只有 closed 才能撤销本组订阅。
+        return {
+            kind: "idle",
+            text: "",
+            signature: "idle",
+            onlyThinking: false,
+            ...(cachedStartTime === undefined ? {} : { startTime: cachedStartTime }),
+        };
+    }
+    function finalizeDraft(draft) {
+        if (draft.signature !== lineSignature) {
+            lineSignature = draft.signature;
+            lineSequence += 1;
+            lineKey = groupKey + ":" + lineSequence;
+        }
+        const frame = {
+            kind: draft.kind,
+            text: draft.text,
+            lineKey,
+            onlyThinking: draft.onlyThinking,
+        };
+        if (draft.startTime !== undefined)
+            frame.startTime = draft.startTime;
+        if (draft.added !== undefined)
+            frame.added = draft.added;
+        if (draft.removed !== undefined)
+            frame.removed = draft.removed;
+        return frame;
+    }
+    function disposeGroupSource() {
+        stopGroup?.();
+        stopGroup = undefined;
+        groupSource = undefined;
+    }
+    function disposeNodeSubscriptions() {
+        for (const subscription of nodeSubscriptions.values())
+            subscription.stop?.();
+        nodeSubscriptions.clear();
+        nodes.clear();
+        memberList = undefined;
+        members = [];
+    }
+    function syncFlowEntry() {
+        let entries = [];
+        try {
+            const currentEntries = slots.entriesOfSlot(FLOW_SLOT);
+            entries = Array.isArray(currentEntries) ? currentEntries : [];
+        }
+        catch (_error) {
+            // 宿主槽位尚未声明或读取失败时保持等待，之后由槽位订阅重试
+            entries = [];
+        }
+        const nextEntry = entries[0];
+        const sameEntry = nextEntry === currentEntry;
+        if (sameEntry && (nextEntry === undefined || keyedHooks !== undefined))
+            return;
+        if (!sameEntry) {
+            disposeGroupSource();
+            disposeNodeSubscriptions();
+            currentEntry = nextEntry;
+            keyedHooks = undefined;
+            cachedTurn = undefined;
+            cachedStartTime = undefined;
+        }
+        const entry = recordOf(nextEntry);
+        const inject = entry?.inject;
+        if (typeof inject !== "function")
+            return;
+        let injected;
+        try {
+            injected = Reflect.apply(inject, entry, [sessionId]);
+        }
+        catch (_error) {
+            // 会话绑定不可用时按无源处理，不向其它会话回退
+            return;
+        }
+        const injectedRecord = recordOf(injected);
+        keyedHooks = injectedRecord === undefined ? undefined : recordOf(injectedRecord.keyedHooks);
+    }
+    function resolveSource(methodName, key) {
+        if (keyedHooks === undefined)
+            return undefined;
+        const method = keyedHooks[methodName];
+        if (typeof method !== "function")
+            return undefined;
+        let raw;
+        try {
+            raw = Reflect.apply(method, keyedHooks, [key]);
+        }
+        catch (_error) {
+            return undefined;
+        }
+        return sourceOf(raw);
+    }
+    function subscribeSource(source, listener) {
+        try {
+            const stop = source.subscribe(listener);
+            return typeof stop === "function" ? stop : undefined;
+        }
+        catch (_error) {
+            // 源可读但无法订阅时仍保留当次快照，避免整个组头失败
+            return undefined;
+        }
+    }
+    function subscribeGroupSource() {
+        const source = resolveSource("chatGroup", groupKey);
+        if (source === undefined)
+            return;
+        groupSource = source;
+        stopGroup = subscribeSource(source, refresh);
+    }
+    function readNode(key, source) {
+        const value = recordOf(readSnapshot(source));
+        if (value)
+            nodes.set(key, value);
+        else
+            nodes.delete(key);
+    }
+    function syncNodeSubscriptions(members) {
+        const presentKeys = new Set();
+        for (const member of members)
+            presentKeys.add(member.key);
+        for (const [key, subscription] of nodeSubscriptions) {
+            if (presentKeys.has(key))
+                continue;
+            subscription.stop?.();
+            nodeSubscriptions.delete(key);
+            nodes.delete(key);
+        }
+        for (const key of presentKeys) {
+            const existing = nodeSubscriptions.get(key);
+            if (existing) {
+                if (!existing.stop)
+                    readNode(key, existing.source);
+                continue;
+            }
+            const source = resolveSource("chatNode", key);
+            if (source === undefined)
+                continue;
+            const stop = subscribeSource(source, () => {
+                if (disposed || nodeSubscriptions.get(key)?.source !== source)
+                    return;
+                readNode(key, source);
+                refresh();
+            });
+            nodeSubscriptions.set(key, { source, stop });
+            readNode(key, source);
+        }
+    }
+    function readFrame() {
+        if (!keyedHooks)
+            syncFlowEntry();
+        if (groupSource === undefined)
+            subscribeGroupSource();
+        const groupValue = groupSource === undefined ? undefined : readSnapshot(groupSource);
+        const group = recordOf(groupValue);
+        if (!group) {
+            disposeNodeSubscriptions();
+            return finalizeDraft(fallbackDraft());
+        }
+        const data = recordOf(group.data);
+        const turn = numberValue(data?.turn);
+        if (cachedTurn !== turn) {
+            cachedTurn = turn;
+            cachedStartTime = undefined;
+        }
+        // 组的成员列表不随每个思考增量重建。历史组只读首个可用时钟，不启动逐成员订阅。
+        const closed = data?.closed === true;
+        const changed = memberList !== group.members;
+        if (changed) {
+            memberList = group.members;
+            members = readMembers(group);
+        }
+        if (!closed && (changed || nodeSubscriptions.size !== members.length))
+            syncNodeSubscriptions(members);
+        if (closed && cachedStartTime === undefined && members[0]) {
+            const key = members[0].key;
+            const source = resolveSource("chatNode", key);
+            if (source)
+                readNode(key, source);
+        }
+        cachedStartTime ??= readTurnStartTime(members, nodes);
+        const startTime = cachedStartTime;
+        const onlyThinking = computeOnlyThinking(members, nodes);
+        if (closed) {
+            disposeNodeSubscriptions();
+            return finalizeDraft({
+                kind: "closed",
+                text: "",
+                signature: "closed",
+                onlyThinking,
+                ...(startTime === undefined ? {} : { startTime }),
+            });
+        }
+        const runningTool = findLatestRunningTool(members, nodes);
+        if (runningTool !== undefined) {
+            const block = runningTool.block;
+            const name = normalizeInline(stringValue(block.name));
+            const callId = stringValue(block.callId);
+            const args = recordOf(block.args);
+            if (name === "run_code" && stringValue(block.phase) === "preparing") {
+                const code = args && argTextPrefix(args, "code", file_intent_1.MAX_INTENT_LENGTH + 1);
+                const intent = code ? (0, file_intent_1.readFileIntent)(code) : null;
+                if (intent) {
+                    const draft = buildFileDraft(intent, callId || runningTool.memberKey, onlyThinking, startTime);
+                    if (draft)
+                        return finalizeDraft(draft);
+                }
+            }
+            const activity = toolActivity(name);
+            let detail = readToolDetail(args);
+            if (detail === "" && activity === "tools" && name !== "" && args !== undefined && argClosed(args)) {
+                detail = boundHead(name, MAX_TEXT_UNITS);
+            }
+            const label = toolLabel(activity, chinese);
+            const text = boundHead(detail === "" ? label : label + " · " + detail, MAX_TEXT_UNITS);
+            const identity = callId !== ""
+                ? callId
+                : runningTool.memberKey + ":" + name + ":" + (numberValue(block.time) ?? 0);
+            return finalizeDraft({
+                kind: "tool",
+                text,
+                signature: JSON.stringify(["tool", identity, name]),
+                onlyThinking,
+                ...(startTime === undefined ? {} : { startTime }),
+            });
+        }
+        const reasoning = findLatestLiveReasoning(members, nodes);
+        if (reasoning !== undefined) {
+            if (reasoning.kind === "line") {
+                return finalizeDraft({
+                    kind: "thinking",
+                    text: boundTail(reasoning.text, MAX_TEXT_UNITS),
+                    signature: JSON.stringify(["thinking", reasoning.nodeKey, reasoning.blockIndex, reasoning.lineIndex]),
+                    onlyThinking,
+                    ...(startTime === undefined ? {} : { startTime }),
+                });
+            }
+            return finalizeDraft({
+                kind: "thinking",
+                text: "",
+                signature: JSON.stringify(["thinking", reasoning.nodeKey, reasoning.blockIndex, "hidden"]),
+                onlyThinking,
+                ...(startTime === undefined ? {} : { startTime }),
+            });
+        }
+        return finalizeDraft({
+            kind: "idle",
+            text: "",
+            signature: "idle",
+            onlyThinking,
+            ...(startTime === undefined ? {} : { startTime }),
+        });
+    }
+    function buildFileDraft(intent, identity, onlyThinking, startTime) {
+        const { tool } = intent;
+        const path = normalizeInline(intent.path);
+        if (path === "")
+            return undefined;
+        const text = formatFileText(fileIntentVerb(tool, chinese), path);
+        const showCounts = liveDiffOn(liveDiff);
+        const added = showCounts ? intent.added : undefined;
+        const removed = showCounts ? intent.removed : undefined;
+        return {
+            kind: "file",
+            text,
+            signature: JSON.stringify(["file", identity, tool, path]),
+            onlyThinking,
+            ...(startTime === undefined ? {} : { startTime }),
+            ...(added === undefined ? {} : { added }),
+            ...(removed === undefined ? {} : { removed }),
+        };
+    }
+    function refresh() {
+        if (disposed)
+            return;
+        if (busy) {
+            dirty = true;
+            return;
+        }
+        busy = true;
+        try {
+            do {
+                dirty = false;
+                if (disposed)
+                    break;
+                let frame;
+                try {
+                    frame = readFrame();
+                }
+                catch (_error) {
+                    // 单个源或异常载荷不能打断组头，降级成空帧后等下一次更新恢复
+                    frame = finalizeDraft(fallbackDraft());
+                }
+                if (lastFrame !== undefined && sameFrame(lastFrame, frame))
+                    continue;
+                lastFrame = frame;
+                try {
+                    emit(frame);
+                }
+                catch (_error) {
+                    // 外壳回调失败不能反向打断宿主源的发布或订阅
+                }
+            } while (dirty && !disposed);
+        }
+        finally {
+            busy = false;
+        }
+    }
+    try {
+        const stop = slots.subscribe(FLOW_SLOT, () => {
+            if (disposed)
+                return;
+            syncFlowEntry();
+            refresh();
+        });
+        if (typeof stop === "function")
+            stopSlots = stop;
+    }
+    catch (_error) {
+        // 槽位订阅失败时仍做一次当前读取，不能因此不显示组头
+        stopSlots = undefined;
+    }
+    refresh();
+    return () => {
+        if (disposed)
+            return;
+        disposed = true;
+        if (stopSlots !== undefined) {
+            try {
+                stopSlots();
+            }
+            catch (_error) {
+                // 槽位已销毁时注销失败无需继续抛出
+            }
+        }
+        stopSlots = undefined;
+        disposeGroupSource();
+        disposeNodeSubscriptions();
+    };
+}
+const MAX_TEXT_UNITS = 160;
+const ARGUMENT_PREFIX_CHARS = 512;
+const MAX_TOOL_DEPTH = 256;
+const SIGNATURE_OPEN = "<signature>";
+const SIGNATURE_CLOSE = "</signature>";
+const DETAIL_KEYS = [
+    "title", "description", "objective", "task", "task_name", "name", "question", "questions", "prompt", "message",
+    "command", "cmd", "queries", "query", "pattern", "url", "uri", "file_path", "path", "target", "action", "status",
+];
+const TOOL_LABELS = {
+    read: { chinese: "正在读取文件", english: "Reading files" },
+    readImage: { chinese: "正在读取图片", english: "Reading images" },
+    write: { chinese: "正在写入文件", english: "Writing files" },
+    search: { chinese: "正在搜索代码", english: "Searching code" },
+    edit: { chinese: "正在编辑文件", english: "Editing files" },
+    commands: { chinese: "正在运行命令", english: "Running commands" },
+    code: { chinese: "正在运行代码", english: "Running code" },
+    webSearch: { chinese: "正在搜索网页", english: "Searching the web" },
+    webFetch: { chinese: "正在访问网页", english: "Visiting web pages" },
+    subagents: { chinese: "正在协调子智能体", english: "Coordinating subagents" },
+    plan: { chinese: "正在更新计划", english: "Updating the plan" },
+    questions: { chinese: "等待你的操作", english: "Waiting for your action" },
+    tools: { chinese: "正在调用工具", english: "Calling tools" },
+};
+function recordOf(value) {
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+        return undefined;
+    return value;
+}
+function stringValue(value) {
+    return typeof value === "string" ? value : "";
+}
+function numberValue(value) {
+    return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+function normalizeInline(text) {
+    return text.replace(/\s+/g, " ").trim();
+}
+function boundHead(text, maxUnits) {
+    const units = Array.from(text);
+    if (units.length <= maxUnits)
+        return text;
+    return units.slice(0, Math.max(1, maxUnits - 1)).join("") + "…";
+}
+function boundTail(text, maxUnits) {
+    const units = Array.from(text);
+    if (units.length <= maxUnits)
+        return text;
+    return "…" + units.slice(units.length - Math.max(1, maxUnits - 1)).join("");
+}
+function formatFileText(verb, path) {
+    const room = Math.max(1, MAX_TEXT_UNITS - Array.from(verb).length - 1);
+    return verb + " " + boundTail(path, room);
+}
+function sameFrame(left, right) {
+    return left.kind === right.kind
+        && left.text === right.text
+        && left.lineKey === right.lineKey
+        && left.startTime === right.startTime
+        && left.added === right.added
+        && left.removed === right.removed
+        && left.onlyThinking === right.onlyThinking;
+}
+function sourceOf(value) {
+    const source = recordOf(value);
+    if (typeof source?.getSnapshot !== "function" || typeof source.subscribe !== "function")
+        return undefined;
+    return value;
+}
+function readSnapshot(source) {
+    try {
+        return source.getSnapshot();
+    }
+    catch (_error) {
+        return undefined;
+    }
+}
+function readMembers(group) {
+    if (!Array.isArray(group.members))
+        return [];
+    const members = [];
+    for (const value of group.members) {
+        const member = recordOf(value);
+        if (member === undefined)
+            continue;
+        const key = stringValue(member.key);
+        if (key === "")
+            continue;
+        members.push({
+            key,
+            groupPart: typeof member.groupPart === "string" ? member.groupPart : undefined,
+        });
+    }
+    return members;
+}
+function nodeStartTime(node) {
+    const location = recordOf(node?.location);
+    const start = recordOf(location?.turn)?.start;
+    return typeof start === "number" ? start : numberValue(recordOf(start)?.time);
+}
+function readTurnStartTime(members, nodes) {
+    for (const member of members) {
+        const time = nodeStartTime(nodes.get(member.key));
+        if (time !== undefined)
+            return time;
+    }
+    return undefined;
+}
+function computeOnlyThinking(members, nodes) {
+    if (members.length === 0)
+        return false;
+    for (const member of members) {
+        if (member.groupPart === "reasoning")
+            continue;
+        if (member.groupPart !== undefined)
+            return false;
+        const node = nodes.get(member.key);
+        if (node === undefined || stringValue(node.kind) !== "assistant-step")
+            return false;
+        const data = recordOf(node.data);
+        const blocks = data !== undefined && Array.isArray(data.blocks) ? data.blocks : [];
+        let hasReasoning = false;
+        for (const value of blocks) {
+            const block = recordOf(value);
+            if (block !== undefined && stringValue(block.kind) === "reasoning") {
+                hasReasoning = true;
+                break;
+            }
+        }
+        if (!hasReasoning)
+            return false;
+    }
+    return true;
+}
+function findLatestRunningTool(members, nodes) {
+    const visitedObjects = new Set();
+    const seenCallIds = new Set();
+    let latest;
+    let latestTime = -Infinity;
+    const visit = (block, memberKey, depth) => {
+        if (depth > MAX_TOOL_DEPTH || visitedObjects.has(block))
+            return;
+        visitedObjects.add(block);
+        const callId = stringValue(block.callId);
+        if (callId !== "") {
+            if (seenCallIds.has(callId))
+                return;
+            seenCallIds.add(callId);
+        }
+        if (block.kind !== "tool-result") {
+            const rawTime = numberValue(block.time);
+            const time = rawTime ?? (latest === undefined ? 0 : latestTime);
+            if (time >= latestTime) {
+                latest = { block, memberKey };
+                latestTime = time;
+            }
+        }
+        if (!Array.isArray(block.subCalls))
+            return;
+        for (const value of block.subCalls) {
+            const child = recordOf(value);
+            if (child !== undefined)
+                visit(child, memberKey, depth + 1);
+        }
+    };
+    for (const member of members) {
+        const node = nodes.get(member.key);
+        if (node === undefined || stringValue(node.kind) !== "tool-call")
+            continue;
+        const data = recordOf(node.data);
+        const root = data === undefined ? undefined : recordOf(data.root);
+        if (root !== undefined && root.kind !== "tool-result")
+            visit(root, member.key, 0);
+    }
+    return latest;
+}
+function displayableReasoning(text) {
+    if (text === "")
+        return "";
+    if (text[0] !== "<")
+        return text;
+    if (SIGNATURE_OPEN.startsWith(text))
+        return "";
+    if (!text.startsWith(SIGNATURE_OPEN))
+        return text;
+    const end = text.indexOf(SIGNATURE_CLOSE, SIGNATURE_OPEN.length);
+    if (end === -1)
+        return "";
+    let start = end + SIGNATURE_CLOSE.length;
+    while (start < text.length) {
+        if (text[start] === "\n")
+            start++;
+        else if (text[start] === "\r" && text[start + 1] === "\n")
+            start += 2;
+        else
+            break;
+    }
+    return text.slice(start);
+}
+function findLatestLiveReasoning(members, nodes) {
+    for (let memberIndex = members.length - 1; memberIndex >= 0; memberIndex--) {
+        const member = members[memberIndex];
+        if (member === undefined)
+            continue;
+        const node = nodes.get(member.key);
+        if (node === undefined || stringValue(node.kind) !== "assistant-step")
+            continue;
+        const data = recordOf(node.data);
+        if (data === undefined)
+            continue;
+        const status = stringValue(data.status);
+        if (status !== "" && status !== "running")
+            continue;
+        const blocks = Array.isArray(data.blocks) ? data.blocks : [];
+        for (let blockIndex = blocks.length - 1; blockIndex >= 0; blockIndex--) {
+            const block = recordOf(blocks[blockIndex]);
+            if (block === undefined || stringValue(block.kind) !== "reasoning")
+                continue;
+            const raw = typeof block.text === "string" ? block.text : "";
+            const displayable = displayableReasoning(raw.trimStart()).trimEnd();
+            // 从尾部取有限窗口，行起点作为换行标识。不要逐 token 拆分整段历史。
+            let end = displayable.length;
+            while (end > 0) {
+                const lineIndex = 1 + Math.max(displayable.lastIndexOf("\n", end - 1), displayable.lastIndexOf("\r", end - 1));
+                const from = Math.max(lineIndex, end - MAX_TEXT_UNITS * 3);
+                const text = normalizeInline(displayable.slice(from, end).replaceAll("**", ""));
+                if (text)
+                    return { kind: "line", nodeKey: member.key, blockIndex, lineIndex, text };
+                end = lineIndex - 1;
+            }
+            return { kind: "hidden", nodeKey: member.key, blockIndex };
+        }
+    }
+    return undefined;
+}
+function toolActivity(name) {
+    if (name === "read")
+        return "read";
+    if (name === "read_image")
+        return "readImage";
+    if (name === "grep" || name === "glob" || name.endsWith("_inspect"))
+        return "search";
+    if (name === "write")
+        return "write";
+    if (name === "edit" || name === "apply_patch")
+        return "edit";
+    if (["bash", "pwsh", "exec_command", "write_stdin"].includes(name) || name.startsWith("terminal_"))
+        return "commands";
+    if (name === "run_code" || name === "cua_run_code")
+        return "code";
+    if (name === "web_search")
+        return "webSearch";
+    if (name === "web_fetch")
+        return "webFetch";
+    if (name === "subagent" || name.startsWith("subagent_"))
+        return "subagents";
+    if (["todo_write", "create_goal", "update_goal", "get_goal"].includes(name))
+        return "plan";
+    if (name === "ask_user_question" || name === "request_user_input")
+        return "questions";
+    return "tools";
+}
+function toolLabel(activity, chinese) {
+    const labels = TOOL_LABELS[activity];
+    return chinese ? labels.chinese : labels.english;
+}
+function fileIntentVerb(tool, chinese) {
+    if (tool === "write")
+        return chinese ? "正在写入" : "Writing";
+    if (tool === "edit")
+        return chinese ? "正在编辑" : "Editing";
+    return chinese ? "正在修改" : "Updating";
+}
+function liveDiffOn(liveDiff) {
+    try {
+        return liveDiff() === true;
+    }
+    catch (_error) {
+        return false;
+    }
+}
+function argHas(args, key) {
+    const method = args.has;
+    if (typeof method !== "function")
+        return true;
+    try {
+        return Reflect.apply(method, args, [key]) === true;
+    }
+    catch (_error) {
+        return false;
+    }
+}
+function argClosed(args) {
+    const method = args.closed;
+    if (typeof method !== "function")
+        return false;
+    try {
+        return Reflect.apply(method, args, []) === true;
+    }
+    catch (_error) {
+        return false;
+    }
+}
+function argValue(args, key) {
+    const method = args.value;
+    if (typeof method !== "function")
+        return undefined;
+    try {
+        return Reflect.apply(method, args, [key]);
+    }
+    catch (_error) {
+        return undefined;
+    }
+}
+function argTextPrefix(args, key, maxLength) {
+    const prefixMethod = args.textPrefix;
+    if (typeof prefixMethod === "function") {
+        try {
+            const value = Reflect.apply(prefixMethod, args, [key, maxLength]);
+            return typeof value === "string" ? value : undefined;
+        }
+        catch (_error) {
+            return undefined;
+        }
+    }
+    const textMethod = args.text;
+    if (typeof textMethod !== "function")
+        return undefined;
+    try {
+        const value = Reflect.apply(textMethod, args, [key]);
+        return typeof value === "string" ? value.slice(0, maxLength) : undefined;
+    }
+    catch (_error) {
+        return undefined;
+    }
+}
+function normalizeDetailValue(value) {
+    if (typeof value === "string")
+        return value;
+    if (!Array.isArray(value))
+        return "";
+    if (!value.every(item => typeof item === "string"))
+        return "";
+    return value.join(", ");
+}
+function questionDetail(value) {
+    if (!Array.isArray(value))
+        return "";
+    for (const item of value) {
+        const question = recordOf(item);
+        if (question === undefined)
+            continue;
+        const text = question.question;
+        if (typeof text !== "string")
+            continue;
+        const normalized = normalizeInline(text);
+        if (normalized !== "")
+            return normalized;
+    }
+    return "";
+}
+function readToolDetail(args) {
+    if (args !== undefined) {
+        for (const key of DETAIL_KEYS) {
+            if (!argHas(args, key))
+                continue;
+            if (key === "questions") {
+                const detail = normalizeInline(questionDetail(argValue(args, "questions")));
+                if (detail !== "")
+                    return boundHead(detail, MAX_TEXT_UNITS);
+                continue;
+            }
+            const prefix = argTextPrefix(args, key, ARGUMENT_PREFIX_CHARS);
+            if (prefix !== undefined) {
+                const detail = normalizeInline(prefix);
+                if (detail !== "")
+                    return boundHead(detail, MAX_TEXT_UNITS);
+                continue;
+            }
+            const detail = normalizeInline(normalizeDetailValue(argValue(args, key)));
+            if (detail !== "")
+                return boundHead(detail, MAX_TEXT_UNITS);
+        }
+    }
+    return "";
+}
+    };
+
+    __registry["chat/compact/file-intent.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.MAX_INTENT_LENGTH = void 0;
+exports.readFileIntent = readFileIntent;
+const patch_preview_1 = require("../file-mutation/patch-preview");
+exports.MAX_INTENT_LENGTH = 65536;
+// 只从程序开头消费完整、直接的调用。遇到不认识的语法就停，不在注释、字符串或条件分支里搜索工具名
+function readFileIntent(code) {
+    if (code.length > exports.MAX_INTENT_LENGTH)
+        return null;
+    let at = 0;
+    let intent = null;
+    function take(pattern) {
+        pattern.lastIndex = at;
+        const match = pattern.exec(code);
+        if (match)
+            at = pattern.lastIndex;
+        return match;
+    }
+    function literal() {
+        const quote = code[at];
+        if (quote !== "\"" && quote !== "'" && quote !== "`")
+            return null;
+        at++;
+        let start = at;
+        let text = "";
+        while (at < code.length) {
+            const ch = code[at++];
+            if (ch === quote)
+                return { text: text + code.slice(start, at - 1), closed: true };
+            if (quote === "`" && ch === "$" && code[at] === "{")
+                return null;
+            if (quote !== "`" && (ch === "\n" || ch === "\r"))
+                return null;
+            if (ch !== "\\")
+                continue;
+            text += code.slice(start, at - 1);
+            if (at === code.length)
+                return { text, closed: false };
+            const escaped = code[at++];
+            if (escaped === "n")
+                text += "\n";
+            else if (escaped === "r")
+                text += "\r";
+            else if (escaped === "t")
+                text += "\t";
+            else if ("\\\"'`/$".includes(escaped))
+                text += escaped;
+            else
+                return null;
+            start = at;
+        }
+        return { text: text + code.slice(start), closed: false };
+    }
+    while (at < code.length) {
+        const call = take(/\s*(?:(inspect)\s*\(\s*|(?:const|let)\s+[$\w]+\s*=\s*)?await\s+tools\.(write|edit|apply_patch)\s*\(\s*\{\s*/y);
+        if (!call)
+            return null;
+        const tool = call[2];
+        const fields = new Map();
+        let partial = false;
+        while (at < code.length && code[at] !== "}") {
+            const key = take(/([a-z_]+)\s*:\s*/y)?.[1];
+            if (!key && /^[a-z_]*\s*$/.test(code.slice(at)))
+                break;
+            if (!key || fields.has(key))
+                return null;
+            if (key === "replace_all") {
+                const flag = take(/(true|false)\s*/y)?.[1];
+                if (!flag) {
+                    const tail = code.slice(at);
+                    if (!"true".startsWith(tail) && !"false".startsWith(tail))
+                        return null;
+                    partial = true;
+                }
+                fields.set(key, flag ?? "true");
+            }
+            else if (at === code.length)
+                break;
+            else if (key !== "file_path" && take(/\[\s*/y)) {
+                const lines = [];
+                while (at < code.length && code[at] !== "]") {
+                    const item = literal();
+                    if (!item)
+                        return null;
+                    lines.push(item.text);
+                    if (!item.closed)
+                        break;
+                    if (!take(/\s*,\s*/y)) {
+                        take(/\s*/y);
+                        if (at < code.length && code[at] !== "]")
+                            return null;
+                        break;
+                    }
+                }
+                partial = !take(/\]\s*\.join\(\s*(["'])\\n\1\s*\)\s*/y);
+                if (partial) {
+                    const suffix = code.slice(at).replace(/\s/g, "");
+                    if (!['].join("\\n")', "].join('\\n')"].some(end => end.startsWith(suffix)))
+                        return null;
+                }
+                fields.set(key, lines.join("\n"));
+            }
+            else {
+                const value = literal();
+                if (!value)
+                    return null;
+                partial = !value.closed;
+                if (partial && key === "file_path")
+                    return null;
+                fields.set(key, value.text);
+                take(/\s*/y);
+            }
+            if (partial || at === code.length || code[at] === "}")
+                break;
+            if (!take(/,\s*/y))
+                return null;
+        }
+        if (tool === "apply_patch") {
+            const input = fields.get("input");
+            if (!input)
+                return null;
+            // 未闭合的路径行不能作为文件名，补丁统计只对应当前文件
+            const body = partial ? input.slice(0, input.lastIndexOf("\n") + 1) : input;
+            const patch = (0, patch_preview_1.readPatch)(body);
+            const file = patch?.files.at(-1);
+            if (!file || !patch)
+                return null;
+            intent = { tool, path: file.moveTo ?? file.path };
+            const counts = patch.files.length === 1 ? patch : (0, patch_preview_1.readPatch)("*** Begin Patch\n" + body.slice(file.headerStart));
+            if (counts?.added)
+                intent.added = counts.added;
+            if (counts?.removed)
+                intent.removed = counts.removed;
+        }
+        else {
+            const path = fields.get("file_path");
+            if (!path?.trim() || /[\r\n\0]/.test(path))
+                return null;
+            intent = { tool, path };
+            // 全部替换的次数只有执行后才知道；显式目标仍可显示。
+            if (fields.get("replace_all") !== "true") {
+                const added = fields.get(tool === "edit" ? "new_string" : "content");
+                const removed = tool === "edit" ? fields.get("old_string") : undefined;
+                if (added)
+                    intent.added = countLines(added);
+                if (removed)
+                    intent.removed = countLines(removed);
+            }
+        }
+        if (partial || at === code.length || code[at] !== "}")
+            return intent;
+        if (!take(/\}\s*\)?\s*/y))
+            return null;
+        if (call[1])
+            take(/\)\s*/y);
+        take(/;\s*/y);
+    }
+    return intent;
+}
+function countLines(text) {
+    let lines = text.endsWith("\n") ? 0 : 1;
+    for (let i = 0; i < text.length; i++)
+        if (text[i] === "\n")
+            lines++;
+    return lines;
+}
+    };
+
+    __registry["chat/compact/motion.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.COMPACT_MOTION_CSS = void 0;
+exports.mountCompactMotion = mountCompactMotion;
+const motion_text_1 = require("./motion-text");
+const motion_styles_1 = require("./motion-styles");
+var motion_styles_2 = require("./motion-styles");
+Object.defineProperty(exports, "COMPACT_MOTION_CSS", { enumerable: true, get: function () { return motion_styles_2.COMPACT_MOTION_CSS; } });
+function mountCompactMotion(container, turnStart, playback) {
+    const doc = container.ownerDocument;
+    const win = doc.defaultView ?? window;
+    // 图标
+    const icon = doc.createElement("span");
+    icon.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.icon, "");
+    icon.setAttribute("aria-hidden", "true");
+    // 单行文字
+    const line = doc.createElement("span");
+    line.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.line, "");
+    const track = doc.createElement("span");
+    track.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.track, "");
+    track.style.transform = "translateX(0px)";
+    let content = doc.createElement("span");
+    content.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.content, "");
+    let baseText = doc.createTextNode("");
+    content.appendChild(baseText);
+    track.appendChild(content);
+    line.appendChild(track);
+    container.appendChild(icon);
+    container.appendChild(line);
+    const releaseIcon = playback.mount(icon, turnStart);
+    let disposed = false;
+    let currentLineKey = null;
+    let displayedText = "";
+    let lastKeyChangeAt = Number.NEGATIVE_INFINITY;
+    let ghost = null;
+    let ghostTimer = 0;
+    let snapTimer = 0;
+    let countElement = null;
+    let addElement = null;
+    let removeElement = null;
+    let shownAdded;
+    let shownRemoved;
+    const reduced = win.matchMedia("(prefers-reduced-motion: reduce)");
+    let lineResizeObserver = null;
+    const replaceContent = (nextText, instant) => {
+        const nextContent = doc.createElement("span");
+        nextContent.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.content, "");
+        if (instant)
+            nextContent.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.instant, "");
+        const textNode = doc.createTextNode(nextText);
+        nextContent.appendChild(textNode);
+        track.replaceChild(nextContent, content);
+        content = nextContent;
+        baseText = textNode;
+    };
+    const measureLine = () => {
+        if (disposed)
+            return;
+        const lineWidth = line.getBoundingClientRect().width;
+        const trackWidth = track.getBoundingClientRect().width;
+        // 容器还没挂上或正被折叠时宽度为 0，先保留现状，等尺寸恢复后再量
+        if (!(lineWidth > 0))
+            return;
+        if (trackWidth - lineWidth <= 0.5) {
+            line.removeAttribute(motion_styles_1.COMPACT_ATTRIBUTE.overflow);
+            track.style.transform = "translateX(0px)";
+            return;
+        }
+        line.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.overflow, "true");
+        const shift = Math.max(0, trackWidth - lineWidth + motion_styles_1.COMPACT_LINE_TAIL_CLEARANCE_PX);
+        track.style.transform = `translateX(${-shift.toFixed(2)}px)`;
+    };
+    const syncCounts = (nextAdded, nextRemoved) => {
+        const added = normalizeCount(nextAdded);
+        const removed = normalizeCount(nextRemoved);
+        if (added === shownAdded && removed === shownRemoved)
+            return false;
+        shownAdded = added;
+        shownRemoved = removed;
+        if (added === undefined && removed === undefined) {
+            countElement?.remove();
+            countElement = null;
+            addElement = null;
+            removeElement = null;
+            return true;
+        }
+        if (countElement === null) {
+            countElement = doc.createElement("span");
+            countElement.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.count, "");
+            container.appendChild(countElement);
+        }
+        if (added === undefined) {
+            addElement?.remove();
+            addElement = null;
+        }
+        else {
+            if (addElement === null) {
+                addElement = doc.createElement("span");
+                addElement.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.added, "");
+                if (removeElement === null)
+                    countElement.appendChild(addElement);
+                else
+                    countElement.insertBefore(addElement, removeElement);
+            }
+            addElement.textContent = `+${added}`;
+        }
+        if (removed === undefined) {
+            removeElement?.remove();
+            removeElement = null;
+        }
+        else {
+            if (removeElement === null) {
+                removeElement = doc.createElement("span");
+                removeElement.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.removed, "");
+                countElement.appendChild(removeElement);
+            }
+            removeElement.textContent = `-${removed}`;
+        }
+        return true;
+    };
+    const snapTrack = () => {
+        track.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.snap, "");
+        if (snapTimer !== 0)
+            win.clearTimeout(snapTimer);
+        snapTimer = win.setTimeout(() => {
+            snapTimer = 0;
+            if (disposed)
+                return;
+            track.removeAttribute(motion_styles_1.COMPACT_ATTRIBUTE.snap);
+        }, motion_styles_1.COMPACT_SNAP_MS);
+    };
+    const changeLine = (nextText, nextKey) => {
+        const now = win.performance.now();
+        const burst = now - lastKeyChangeAt < motion_styles_1.COMPACT_BURST_MS;
+        if (ghost !== null) {
+            ghost.remove();
+            ghost = null;
+        }
+        if (ghostTimer !== 0) {
+            win.clearTimeout(ghostTimer);
+            ghostTimer = 0;
+        }
+        const slide = !reduced.matches && !burst && displayedText !== "" && nextText !== "";
+        if (slide) {
+            const ghostElement = doc.createElement("span");
+            ghostElement.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.ghost, "");
+            ghostElement.setAttribute("aria-hidden", "true");
+            ghostElement.style.transform = track.style.transform === "" ? "translateX(0px)" : track.style.transform;
+            ghostElement.textContent = baseText.data;
+            line.appendChild(ghostElement);
+            ghost = ghostElement;
+            ghostTimer = win.setTimeout(() => {
+                ghostTimer = 0;
+                if (ghost === ghostElement)
+                    ghost = null;
+                ghostElement.remove();
+            }, motion_styles_1.COMPACT_GHOST_MS);
+        }
+        snapTrack();
+        replaceContent(nextText, !slide);
+        displayedText = nextText;
+        currentLineKey = nextKey;
+        lastKeyChangeAt = now;
+        if (!lineResizeObserver)
+            measureLine();
+    };
+    const update = ({ text, lineKey, kind, added, removed }) => {
+        if (disposed)
+            return;
+        line.toggleAttribute(motion_styles_1.COMPACT_ATTRIBUTE.thinking, kind === "thinking");
+        const nextText = normalizeSingleLine(text);
+        const countsChanged = syncCounts(added, removed);
+        if (currentLineKey !== lineKey) {
+            changeLine(nextText, lineKey);
+            return;
+        }
+        if (nextText === displayedText) {
+            if (countsChanged && !lineResizeObserver)
+                measureLine();
+            return;
+        }
+        const tail = (0, motion_text_1.appendedTail)(displayedText, nextText);
+        // 只保留一个文本节点。缓冲区让定长尾窗仍能平滑左移，超过上限就回收。
+        if (tail !== undefined && baseText.length + tail.length <= nextText.length + 80) {
+            baseText.appendData(tail);
+        }
+        else {
+            snapTrack();
+            baseText.data = nextText;
+        }
+        displayedText = nextText;
+        if (!lineResizeObserver)
+            measureLine();
+    };
+    if (typeof ResizeObserver === "function") {
+        lineResizeObserver = new ResizeObserver(measureLine);
+        lineResizeObserver.observe(line);
+        lineResizeObserver.observe(track);
+    }
+    else {
+        win.addEventListener("resize", measureLine);
+    }
+    doc.fonts?.addEventListener("loadingdone", measureLine);
+    const dispose = () => {
+        if (disposed)
+            return;
+        disposed = true;
+        releaseIcon();
+        lineResizeObserver?.disconnect();
+        win.removeEventListener("resize", measureLine);
+        doc.fonts?.removeEventListener("loadingdone", measureLine);
+        if (ghostTimer !== 0)
+            win.clearTimeout(ghostTimer);
+        if (snapTimer !== 0)
+            win.clearTimeout(snapTimer);
+        icon.remove();
+        line.remove();
+        countElement?.remove();
+        countElement = null;
+        addElement = null;
+        removeElement = null;
+    };
+    return { update, dispose };
+}
+function normalizeSingleLine(text) {
+    return text
+        .replace(/[\r\n\t\f\v\u2028\u2029]+/g, " ")
+        .replace(/[\u0000-\u0008\u000e-\u001f]/g, "")
+        .trim();
+}
+function normalizeCount(value) {
+    if (value === undefined || !Number.isFinite(value))
+        return undefined;
+    return Math.max(0, Math.trunc(value));
+}
+    };
+
+    __registry["chat/compact/motion-text.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.appendedTail = appendedTail;
+/** 保留有界滚动缓冲，窗口左移时只追加真正的新字。 */
+function appendedTail(previous, next) {
+    if (next.startsWith(previous))
+        return next.slice(previous.length);
+    if (!next.startsWith("…"))
+        return undefined;
+    const tail = next.slice(1);
+    const anchor = tail.slice(0, 6);
+    if (anchor.length < 6)
+        return undefined;
+    for (let start = previous.indexOf(anchor); start >= 0; start = previous.indexOf(anchor, start + 1)) {
+        const overlap = previous.slice(start);
+        if (tail.startsWith(overlap))
+            return tail.slice(overlap.length);
+    }
+    return undefined;
+}
+    };
+
+    __registry["chat/compact/motion-styles.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.COMPACT_MOTION_CSS = exports.COMPACT_BURST_MS = exports.COMPACT_SNAP_MS = exports.COMPACT_GHOST_MS = exports.COMPACT_KEY_LEAVE_MS = exports.COMPACT_KEY_ENTER_MS = exports.COMPACT_LINE_TAIL_CLEARANCE_PX = exports.COMPACT_LINE_FADE_PX = exports.COMPACT_ATTRIBUTE = void 0;
+/** 图集只移动两层，不逐帧绘制圆点，也不为每个点创建合成层。 */
+const whale_1 = require("./whale");
+exports.COMPACT_ATTRIBUTE = {
+    icon: "data-chat-ux-compact-icon",
+    line: "data-chat-ux-compact-line",
+    track: "data-chat-ux-compact-track",
+    content: "data-chat-ux-compact-content",
+    rows: "data-chat-ux-compact-rows",
+    sheet: "data-chat-ux-compact-sheet",
+    paused: "data-chat-ux-compact-paused",
+    still: "data-chat-ux-compact-still",
+    thinking: "data-chat-ux-compact-thinking",
+    ghost: "data-chat-ux-compact-ghost",
+    count: "data-chat-ux-compact-count",
+    added: "data-chat-ux-compact-add",
+    removed: "data-chat-ux-compact-del",
+    overflow: "data-chat-ux-compact-overflow",
+    snap: "data-chat-ux-compact-snap",
+    instant: "data-chat-ux-compact-instant",
+};
+exports.COMPACT_LINE_FADE_PX = 12;
+exports.COMPACT_LINE_TAIL_CLEARANCE_PX = 14;
+exports.COMPACT_KEY_ENTER_MS = 200;
+exports.COMPACT_KEY_LEAVE_MS = exports.COMPACT_KEY_ENTER_MS;
+exports.COMPACT_GHOST_MS = 220;
+exports.COMPACT_SNAP_MS = 220;
+exports.COMPACT_BURST_MS = 180;
+const A = exports.COMPACT_ATTRIBUTE;
+exports.COMPACT_MOTION_CSS = `
+/* 简洁组头的粒子鲸鱼图标与有界单行文字 */
+[${A.icon}] {
+  --dsh-chat-ux-compact-blue: var(--dsw-static-deepseek-450, rgb(86, 134, 254));
+  overflow: hidden;
+  contain: paint;
+  display: block;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-inline-end: 8px;
+}
+
+:host-context(body[data-ds-dark-theme]) [${A.icon}] {
+  --dsh-chat-ux-compact-blue: var(--dsw-static-deepseek-400, rgb(122, 170, 255));
+}
+
+[${A.rows}] {
+  display: block;
+  width: 100%;
+  height: ${whale_1.whale.ICON_ROWS * 100}%;
+  animation: dsh-chat-ux-compact-y ${whale_1.whale.ICON_CYCLE_MS}ms steps(${whale_1.whale.ICON_ROWS}, end) infinite;
+}
+
+[${A.sheet}], [${A.still}] {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background-color: var(--dsh-chat-ux-compact-blue);
+  mask-size: 100% 100%;
+  mask-repeat: no-repeat;
+}
+
+[${A.sheet}] {
+  width: ${whale_1.whale.ICON_COLUMNS * 100}%;
+  animation: dsh-chat-ux-compact-x ${whale_1.whale.ICON_CYCLE_MS / whale_1.whale.ICON_ROWS}ms steps(${whale_1.whale.ICON_COLUMNS}, end) infinite;
+}
+
+[${A.paused}] [${A.rows}], [${A.paused}] [${A.sheet}] {
+  animation-play-state: paused;
+}
+
+@keyframes dsh-chat-ux-compact-x {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-100%, 0, 0); }
+}
+
+@keyframes dsh-chat-ux-compact-y {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(0, -100%, 0); }
+}
+
+/* 文字只占剩余宽度，单行裁切，不把组头撑宽；颜色使用宿主正文令牌，浅深两套都保持足够对比度 */
+[${A.line}] {
+  --dsh-chat-ux-compact-text: var(--dsw-alias-label-secondary, #505968);
+  position: relative;
+  display: block;
+  flex: 1 1 0%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--dsh-chat-ux-compact-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+:host-context(body[data-ds-dark-theme]) [${A.line}] {
+  --dsh-chat-ux-compact-text: var(--dsw-alias-label-secondary, #b8c1cf);
+}
+
+/* 思考退到辅助文字层级，不改变文件名、工具提示、计时或回复正文。 */
+[${A.line}][${A.thinking}] {
+  font-size: max(11px, calc(var(--dsh-content-font-size, 14px) - 2px));
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary, #80838b);
+}
+
+/* 只有溢出才出两端渐隐；末尾额外留出一小段清晰区，最新几个字不会被右侧遮罩吃掉 */
+[${A.line}][${A.overflow}="true"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 ${exports.COMPACT_LINE_FADE_PX}px, #000 calc(100% - ${exports.COMPACT_LINE_FADE_PX}px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 ${exports.COMPACT_LINE_FADE_PX}px, #000 calc(100% - ${exports.COMPACT_LINE_FADE_PX}px), transparent 100%);
+}
+
+[${A.track}] {
+  display: block;
+  width: max-content;
+  max-width: none;
+  white-space: nowrap;
+  transform: translateX(0px);
+  transition: transform 180ms cubic-bezier(0.22, 0.72, 0.24, 1);
+}
+
+[${A.track}][${A.snap}] {
+  transition: none;
+}
+
+[${A.content}] {
+  display: block;
+  white-space: nowrap;
+  animation: dsh-chat-ux-compact-enter ${exports.COMPACT_KEY_ENTER_MS}ms cubic-bezier(0.22, 0.72, 0.24, 1) both;
+}
+
+[${A.content}][${A.instant}] {
+  animation: none;
+}
+
+[${A.ghost}] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: max-content;
+  max-width: none;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: dsh-chat-ux-compact-leave ${exports.COMPACT_KEY_LEAVE_MS}ms cubic-bezier(0.22, 0.72, 0.24, 1) both;
+}
+
+[${A.count}] {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 6px;
+  margin-inline-start: 8px;
+  white-space: nowrap;
+  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px);
+  font-variant-numeric: tabular-nums;
+}
+
+[${A.added}] {
+  color: var(--dsw-alias-file-diff-added-marker, #1f8a5b);
+}
+
+[${A.removed}] {
+  color: var(--dsw-alias-file-diff-deleted-marker, #c94141);
+}
+
+@keyframes dsh-chat-ux-compact-enter {
+  from { translate: 0 100%; }
+  to { translate: 0 0; }
+}
+
+@keyframes dsh-chat-ux-compact-leave {
+  from { translate: 0 0; }
+  to { translate: 0 -100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [${A.track}] {
+    transition: none;
+  }
+
+  [${A.content}],
+  [${A.rows}],
+  [${A.sheet}],
+  [${A.ghost}] {
+    animation: none;
+  }
+
+  [${A.ghost}] {
+    display: none;
+  }
+}
+`;
+    };
+
+    __registry["chat/compact/whale.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.whale = void 0;
+exports.createWhaleRenderer = createWhaleRenderer;
+// 加载器只提供单文件客户端。此函数会原样交给 Worker，不能捕获模块变量或外部依赖。
+function createWhaleRenderer() {
+    const ICON_SIZE_PX = 20;
+    const ICON_CYCLE_MS = 8000;
+    const ICON_COLUMNS = 24;
+    const ICON_ROWS = 20;
+    const ICON_PARTICLE_COUNT = 72;
+    const ICON_SPHERE_END_MS = 3600;
+    const ICON_WHALE_IN_END_MS = 5200;
+    const ICON_HOLD_END_MS = 6400;
+    const ICON_WHALE_OUT_END_MS = 7950;
+    const STATIC_WHALE_FRAME = { sphereAngle: 0, phase: "hold", phaseProgress: 0 };
+    const TAU = Math.PI * 2;
+    const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+    const SPHERE_RADIUS_PX = 7.2;
+    const SPHERE_TILT = -0.34;
+    const MORPH_STAGGER = 0.065;
+    // 圆心沿鲸鱼的轮廓弧线分布，腹部、眼睛和尾鳍之间不填点。第三项只用于收细尖端和内点。
+    const points = [
+        // 鲸额沿下颌转入腹线
+        [1.55, 8.72], [1.78, 11.06], [2.84, 13.12], [4.5, 14.82], [6.66, 15.85], [9.04, 16.1], [11.25, 15.6],
+        // 头顶、背鳍到尾柄上缘
+        [2.4, 6.54], [4.34, 5.1], [6.72, 4.79], [9.55, 4.03], [11.07, 6.06], [12.55, 7.5], [14.76, 8.21],
+        // 向上分开的两片尾鳍
+        [13.55, 4.01, 0.58], [14.49, 6.26], [16.43, 6.63], [18.36, 5.08, 0.58],
+        // 后缘和胸鳍
+        [14.84, 10.54], [13.81, 12.45], [12.93, 14.46], [15.15, 14.94, 0.53],
+        // 嘴角上缘与腹部缺口
+        [4.1, 7.52, 0.58], [6.36, 8.15, 0.58], [8.2, 9.53], [9.6, 11.53], [10.87, 13.35], [6.86, 13.24, 0.53], [8.74, 14.02, 0.53],
+        // 背部与眼睛下方的少量内点
+        [8.62, 6.39, 0.58], [10.23, 7.94, 0.58], [12.05, 11.39, 0.58],
+    ];
+    // 细点不参与主点排序，沿用原本会淡出的粒子，不改变主点的轨迹和明暗。
+    const targets = points.sort((a, b) => b[1] - a[1]).concat([
+        [5.52, 6.32, 0.36], [8.45, 7.94, 0.36], [13.43, 9.04, 0.36], [12.33, 12.97, 0.36],
+        // 沿两瓣外沿各补一点，撑开尾鳍，保留分叉。
+        [13.19, 5.46, 0.41], [17.98, 6.62, 0.41],
+        // 背鳍前缘、胸鳍下缘
+        [8.23, 4.79, 0.39], [13.93, 15.52, 0.36],
+        // 背鳍后缘和左尾瓣内侧
+        [9.7, 5.49, 0.37], [14.81, 4.8, 0.38],
+    ]);
+    function createWhaleParticleModel() {
+        const size = ICON_SIZE_PX;
+        const count = ICON_PARTICLE_COUNT;
+        const targetCount = targets.length;
+        const sphereX = new Float32Array(count);
+        const sphereY = new Float32Array(count);
+        const sphereZ = new Float32Array(count);
+        const targetX = new Float32Array(count);
+        const targetY = new Float32Array(count);
+        const targetRadius = new Float32Array(count);
+        const delay = new Float32Array(count);
+        const arc = new Float32Array(count);
+        const arcSign = new Float32Array(count);
+        const center = size / 2;
+        for (let index = 0; index < count; index += 1) {
+            // 先给亮点分配落点，再从另一极依次补上暗点。球面的经纬度和每颗粒子的轨迹参数不变。
+            const source = index < count / 2 ? index * 2 : (count - index) * 2 - 1;
+            const y = 1 - ((source + 0.5) * 2) / count;
+            const ringRadius = Math.sqrt(Math.max(0, 1 - y * y));
+            const theta = source * GOLDEN_ANGLE;
+            sphereX[index] = Math.cos(theta) * ringRadius;
+            sphereY[index] = y;
+            sphereZ[index] = Math.sin(theta) * ringRadius;
+            // 未分到轮廓的粒子随近邻收拢后隐去，避免多颗叠亮或堆在中心。
+            const target = targets[index] ?? targets[(count - 1 - index) % targetCount];
+            targetX[index] = target?.[0] ?? center;
+            targetY[index] = target?.[1] ?? center;
+            targetRadius[index] = target?.[2] ?? 0.64;
+            delay[index] = hash01(source * 3 + 1);
+            arc[index] = 0.3 + hash01(source * 5 + 2) * 0.25;
+            arcSign[index] = (source & 1) === 0 ? 1 : -1;
+        }
+        return { size, count, targetCount, sphereX, sphereY, sphereZ, targetX, targetY, targetRadius, delay, arc, arcSign };
+    }
+    /** 把经过时间折算到 8 秒循环里的阶段。
+     * @param elapsedMs - 从图标开始播放起累计的毫秒数
+     * @returns 当前球面转角、阶段名和阶段内线性进度
+     */
+    function resolveWhaleMotion(elapsedMs) {
+        const raw = Number.isFinite(elapsedMs) ? elapsedMs : 0;
+        const position = ((raw % ICON_CYCLE_MS) + ICON_CYCLE_MS) % ICON_CYCLE_MS;
+        const sphereAngle = (position / ICON_CYCLE_MS) * Math.PI * 4;
+        if (position < ICON_SPHERE_END_MS) {
+            return { sphereAngle, phase: "sphere", phaseProgress: position / ICON_SPHERE_END_MS };
+        }
+        if (position < ICON_WHALE_IN_END_MS) {
+            const span = ICON_WHALE_IN_END_MS - ICON_SPHERE_END_MS;
+            return { sphereAngle, phase: "in", phaseProgress: (position - ICON_SPHERE_END_MS) / span };
+        }
+        if (position < ICON_HOLD_END_MS) {
+            const span = ICON_HOLD_END_MS - ICON_WHALE_IN_END_MS;
+            return { sphereAngle, phase: "hold", phaseProgress: (position - ICON_WHALE_IN_END_MS) / span };
+        }
+        if (position < ICON_WHALE_OUT_END_MS) {
+            const span = ICON_WHALE_OUT_END_MS - ICON_HOLD_END_MS;
+            return { sphereAngle, phase: "out", phaseProgress: (position - ICON_HOLD_END_MS) / span };
+        }
+        return { sphereAngle, phase: "sphere", phaseProgress: 1 };
+    }
+    function drawWhaleFrame(context, model, elapsedMs, reducedMotion = false) {
+        const frame = reducedMotion ? STATIC_WHALE_FRAME : resolveWhaleMotion(elapsedMs);
+        const center = model.size / 2;
+        const cosAngle = Math.cos(frame.sphereAngle);
+        const sinAngle = Math.sin(frame.sphereAngle);
+        const tiltCos = Math.cos(SPHERE_TILT);
+        const tiltSin = Math.sin(SPHERE_TILT);
+        // 两端速度为零，聚合与散开沿同一条弧线，停驻时只让点阵整体轻轻浮动。
+        const progress = frame.phase === "in" ? frame.phaseProgress : frame.phase === "out" ? 1 - frame.phaseProgress
+            : frame.phase === "hold" ? 1 : 0;
+        const lift = frame.phase === "hold" ? 0.15 * Math.sin(Math.PI * frame.phaseProgress) ** 2 : 0;
+        context.clearRect(0, 0, model.size, model.size);
+        const count = progress === 1 ? model.targetCount : model.count;
+        for (let index = 0; index < count; index++) {
+            const sx = model.sphereX[index] ?? 0;
+            const sy = model.sphereY[index] ?? 0;
+            const sz = model.sphereZ[index] ?? 0;
+            const rotatedX = sx * cosAngle + sz * sinAngle;
+            const rotatedZ = -sx * sinAngle + sz * cosAngle;
+            const tiltedY = sy * tiltCos - rotatedZ * tiltSin;
+            const tiltedZ = sy * tiltSin + rotatedZ * tiltCos;
+            const sphereScreenX = center + rotatedX * SPHERE_RADIUS_PX;
+            const sphereScreenY = center + tiltedY * SPHERE_RADIUS_PX;
+            const depth = clamp01((tiltedZ + 1) / 2);
+            const local = clamp01((progress - (model.delay[index] ?? 0) * MORPH_STAGGER) / (1 - MORPH_STAGGER));
+            const blend = local * local * (3 - 2 * local);
+            const dx = (model.targetX[index] ?? center) - sphereScreenX;
+            const dy = (model.targetY[index] ?? center) - sphereScreenY;
+            const bend = Math.sin(Math.PI * blend) * (model.arc[index] ?? 0) * (model.arcSign[index] ?? 1)
+                / Math.max(3, Math.hypot(dx, dy));
+            const x = sphereScreenX + dx * blend - dy * bend;
+            const y = sphereScreenY + dy * blend + dx * bend - lift;
+            const sphereRadius = 0.495 + 0.16 * depth;
+            const whaleRadius = model.targetRadius[index] ?? 0.64;
+            const radius = sphereRadius * (1 - blend) + whaleRadius * blend;
+            const sphereAlpha = (0.36 + 0.6 * depth) * (index < model.count / 2 ? 1 : 0.12);
+            const whaleAlpha = index < points.length ? 0.8 + 0.12 * sz : index < model.targetCount ? 0.62 : 0;
+            context.globalAlpha = sphereAlpha * (1 - blend) + whaleAlpha * blend;
+            context.beginPath();
+            context.arc(x, y, radius, 0, TAU);
+            context.fill();
+        }
+        context.globalAlpha = 1;
+    }
+    async function renderAtlas() {
+        // 固定两倍采样，整张 960 × 800，避免高 DPI 窗口放大图集的内存开销。
+        const cell = ICON_SIZE_PX * 2;
+        const canvas = new OffscreenCanvas(ICON_COLUMNS * cell, ICON_ROWS * cell);
+        const context = canvas.getContext("2d");
+        if (!context)
+            throw new Error("2D canvas unavailable");
+        const model = createWhaleParticleModel();
+        const frames = ICON_COLUMNS * ICON_ROWS;
+        for (let i = 0; i < frames; i++) {
+            context.setTransform(2, 0, 0, 2, (i % ICON_COLUMNS) * cell, Math.floor(i / ICON_COLUMNS) * cell);
+            drawWhaleFrame(context, model, i * ICON_CYCLE_MS / frames);
+        }
+        return canvas.convertToBlob();
+    }
+    return {
+        ICON_SIZE_PX, ICON_CYCLE_MS, ICON_COLUMNS, ICON_ROWS, ICON_PARTICLE_COUNT,
+        ICON_SPHERE_END_MS, ICON_WHALE_IN_END_MS, ICON_HOLD_END_MS, ICON_WHALE_OUT_END_MS,
+        createWhaleParticleModel, resolveWhaleMotion, drawWhaleFrame, renderAtlas,
+    };
+    function hash01(seed) {
+        let value = Math.imul(seed + 1, 0x9e3779b1) >>> 0;
+        value ^= value >>> 16;
+        value = Math.imul(value, 0x85ebca6b) >>> 0;
+        value ^= value >>> 13;
+        value = Math.imul(value, 0xc2b2ae35) >>> 0;
+        value ^= value >>> 16;
+        return (value >>> 0) / 4294967296;
+    }
+    function clamp01(value) {
+        if (value <= 0)
+            return 0;
+        if (value >= 1)
+            return 1;
+        return value;
+    }
+}
+exports.whale = createWhaleRenderer();
+    };
+
+    __registry["chat/compact/turn-plan.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.planTurnSections = planTurnSections;
+/** 只把同一轮内的过程组和阶段回复送进滚动区。已接收的输入断段，排队回显不参与分组。 */
+function planTurnSections(rows, readInfo) {
+    const sections = [];
+    for (let index = 0; index < rows.length; index++) {
+        const control = rows[index];
+        if (!control || control.kind !== "turn-process" || !control.turn)
+            continue;
+        const replies = [];
+        const starts = [index + 1];
+        let end = index + 1;
+        for (; end < rows.length; end++) {
+            const row = rows[end];
+            if (!row || row.turn !== control.turn)
+                break;
+            if (row.kind === "steering" || row.kind === "question-reply" || row.kind === "user" || row.kind === "turn-trigger") {
+                starts.push(end + 1);
+                continue;
+            }
+            if (row.kind === "assistant-step")
+                replies.push(row.nodeKey);
+            if (!row.groupKey && row.kind !== "assistant-step" && !row.process)
+                break;
+        }
+        const info = readInfo(control, replies, index);
+        const answer = info.answerKey === undefined ? replies.at(-1) : info.answerKey;
+        for (const [part, start] of starts.entries()) {
+            const last = part === starts.length - 1;
+            const live = control.empty && last;
+            let limit = last ? end : (starts[part + 1] ?? end) - 1;
+            // 流式正文还可能继续调工具。等宿主落定最终步骤后，才将其留在主聊天流。
+            if (last && !control.empty && answer) {
+                for (let i = limit - 1; i >= start; i--) {
+                    if (rows[i]?.nodeKey !== answer || rows[i]?.kind !== "assistant-step")
+                        continue;
+                    limit = i;
+                    break;
+                }
+            }
+            if (!live && !rows.slice(start, limit).some(row => !row.onlyThinking))
+                continue;
+            sections.push({ control: index, start, end: limit, live, info });
+        }
+        index = end - 1;
+    }
+    return sections;
+}
+    };
+
+    __registry["chat/compact/whale-playback.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.createWhalePlayback = createWhalePlayback;
+const whale_1 = require("./whale");
+const motion_styles_1 = require("./motion-styles");
+/** 同一个简洁档共享一张透明度图集。生成后结束 Worker，播放不占用 JS 帧循环。 */
+function createWhalePlayback() {
+    const icons = new Map();
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let worker = null;
+    let atlas = null;
+    let still = null;
+    let failed = typeof Worker !== "function" || typeof OffscreenCanvas !== "function";
+    let disposed = false;
+    function stopWorker() {
+        worker?.terminate();
+        worker = null;
+    }
+    function show(icon, start) {
+        if (reduced.matches || failed) {
+            // 减弱动态或不支持离屏画布时共享一帧静止点阵，不回退到主线程动画。
+            if (!still) {
+                const canvas = document.createElement("canvas");
+                canvas.width = canvas.height = whale_1.whale.ICON_SIZE_PX * 2;
+                const context = canvas.getContext("2d");
+                if (!context)
+                    return;
+                const model = whale_1.whale.createWhaleParticleModel();
+                context.scale(2, 2);
+                whale_1.whale.drawWhaleFrame(context, model, 0, true);
+                still = canvas.toDataURL();
+            }
+            const mark = document.createElement("span");
+            mark.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.still, "");
+            mark.style.maskImage = `url("${still}")`;
+            icon.replaceChildren(mark);
+            return;
+        }
+        if (!atlas)
+            return;
+        const rows = document.createElement("span");
+        const sheet = document.createElement("span");
+        rows.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.rows, "");
+        sheet.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.sheet, "");
+        sheet.style.maskImage = `url("${atlas}")`;
+        // 两轴使用同一时钟；负延迟直接接上本轮相位，不从头重播。
+        const phase = Math.max(0, Date.now() - start) % whale_1.whale.ICON_CYCLE_MS;
+        rows.style.animationDelay = sheet.style.animationDelay = `-${phase}ms`;
+        rows.append(sheet);
+        icon.replaceChildren(rows);
+    }
+    function refresh() {
+        if (disposed)
+            return;
+        if (reduced.matches)
+            stopWorker();
+        if (atlas || failed || reduced.matches) {
+            for (const [icon, start] of icons)
+                show(icon, start);
+            return;
+        }
+        if (worker || !icons.size)
+            return;
+        // 后台只生成固定图集，不读取路径、消息或会话状态。
+        const source = [
+            "const renderer = (", whale_1.createWhaleRenderer.toString(), ")();",
+            "self.onmessage = () => renderer.renderAtlas().then(",
+            "blob => self.postMessage(blob), () => self.postMessage(null));",
+        ];
+        const fallback = () => {
+            stopWorker();
+            failed = true;
+            refresh();
+        };
+        let url = null;
+        try {
+            url = URL.createObjectURL(new Blob(source, { type: "text/javascript" }));
+            const task = new Worker(url, { name: "dsh-chat-ux-whale" });
+            worker = task;
+            task.onerror = fallback;
+            task.onmessage = ({ data }) => {
+                if (disposed || worker !== task)
+                    return;
+                if (!data)
+                    return fallback();
+                stopWorker();
+                atlas = URL.createObjectURL(data);
+                refresh();
+            };
+            task.postMessage(null);
+        }
+        catch {
+            fallback();
+        }
+        finally {
+            if (url)
+                URL.revokeObjectURL(url);
+        }
+    }
+    const visibility = new Set();
+    const syncVisibility = () => {
+        for (const icon of icons.keys()) {
+            icon.toggleAttribute(motion_styles_1.COMPACT_ATTRIBUTE.paused, document.hidden || !visibility.has(icon));
+        }
+    };
+    const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
+        for (const entry of entries) {
+            if (entry.isIntersecting && entry.target.isConnected)
+                visibility.add(entry.target);
+            else
+                visibility.delete(entry.target);
+        }
+        syncVisibility();
+    }) : null;
+    reduced.addEventListener("change", refresh);
+    document.addEventListener("visibilitychange", syncVisibility);
+    return {
+        mount(icon, turnStart) {
+            const start = turnStart ?? Date.now();
+            icons.set(icon, start);
+            if (observer)
+                observer.observe(icon);
+            else
+                visibility.add(icon);
+            syncVisibility();
+            if (atlas || failed || reduced.matches)
+                show(icon, start);
+            else
+                refresh();
+            return () => {
+                observer?.unobserve(icon);
+                visibility.delete(icon);
+                icons.delete(icon);
+            };
+        },
+        dispose() {
+            disposed = true;
+            stopWorker();
+            observer?.disconnect();
+            visibility.clear();
+            icons.clear();
+            reduced.removeEventListener("change", refresh);
+            document.removeEventListener("visibilitychange", syncVisibility);
+            if (atlas)
+                URL.revokeObjectURL(atlas);
+            atlas = null;
+            still = null;
+        },
+    };
+}
     };
 
     return __load("index.js");

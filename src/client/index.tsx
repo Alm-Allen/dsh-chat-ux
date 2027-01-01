@@ -37,6 +37,7 @@ import type {ChatUxSection, ConfigForm, ContextMeterStyle, LocaleLike} from "./s
 import {applyTranscriptViewDefault} from "./settings/transcript-default"
 import {ALL_CSS, STYLE_ID} from "./styles"
 import {installTimelineSection} from "./chat/timeline/timeline-section"
+import {installCompactShell} from "./chat/compact/compact"
 
 /**
  * 必须的客户端服务：slots 承载插件管理页那个座位，configForms 提供这个插件的配置表单。
@@ -149,6 +150,17 @@ export function apply(ctx: ClientContext): void {
         syncAutoFold()
         syncFollow()
     }
+    // 简洁档外壳只在原生工作步骤展示为 compact 时开启；设置与文案由它自己订阅
+    ctx.effect(
+        () => installCompactShell({
+            slots: services.slots,
+            chatSettings,
+            getLocale: () => ctx.get("locale") as LocaleLike | undefined,
+            liveDiff: () => settings.liveDiff,
+            followOn: () => settings.followOn,
+        }),
+        "dsh-chat-ux: compact shell",
+    )
     syncSettings()
     ctx.effect(
         () => scope.subscribe(() => {
@@ -259,9 +271,10 @@ interface ChatUxSettings {
     sendFlight: boolean
 }
 
-// dsh 那份 ui-chat 表单里这一处只读一个字段：completion（默认）或 next-input
+// 与 ui-chat 共享工作步骤展示和收起时机，不在插件设置里另设开关。
 interface ChatSettingsLike {
     collapseTiming?: string | null | undefined
+    transcriptView?: string | null | undefined
 }
 
 // dsh 的聊天设置条目 id；工作步骤展示与收起时机都住在它里面

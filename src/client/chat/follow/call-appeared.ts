@@ -9,6 +9,7 @@ import {APPEAR_ATTRIBUTE, APPEAR_PROBE_NAME} from "./follow-probe-styles"
 import type {FollowPosition} from "./follow-step"
 import {followStep} from "./follow-step"
 import {isReaderScrollIntent} from "./reader-intent"
+import {COMPACT_BODY_ATTRIBUTE} from "../compact/compact-styles"
 
 /**
  * 主会话与过程组共用的输出跟随：读者在底部时，内容增长、开合收尾与跟随属性恢复都补一次追赶。
@@ -177,6 +178,9 @@ export function installCallAppearFollow(): CallAppearFollowHandle {
         if (innerBody !== null && !portByScrollerMap.has(innerBody)) pausedScrollerSet.add(innerBody)
         const upward = event instanceof WheelEvent ? event.deltaY < 0
             : event instanceof KeyboardEvent && ["ArrowUp", "PageUp", "Home"].includes(event.key)
+        // 分发到轮次滚动区的消息，在 light DOM 中仍是聊天列的子节点。
+        if (upward && event.composedPath().some(node => node instanceof HTMLElement
+            && node.hasAttribute(COMPACT_BODY_ATTRIBUTE) && node.scrollTop > 0)) return
         for (const port of portByScrollerMap.values()) {
             const {scroller} = port
             if (!scroller.contains(target) && !(event instanceof KeyboardEvent && target === document.body)) continue

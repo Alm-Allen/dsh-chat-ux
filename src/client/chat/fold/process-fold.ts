@@ -23,6 +23,7 @@ import {
 } from "../../dom-contract"
 import {LIVE_DETAIL_ATTRIBUTE} from "./fold-observers"
 import {beginProgrammaticToggle, endProgrammaticToggle, isProgrammaticToggle} from "./programmatic-toggle"
+import {COMPACT_MODE_EVENT, isInsideCompact} from "../compact/compact-styles"
 
 // 组头那个开合控件
 const HEADER_SELECTOR = "button[data-process-activity]"
@@ -84,6 +85,8 @@ export function installProcessFold(deferCollapse: () => boolean): {
     const syncGroups = (groups: Iterable<HTMLElement>): void => {
         for (const group of groups) {
             if (!group.isConnected) continue
+            // 简洁档只接管标题，程序和工具仍沿用原来的开合、手动选择和滚动保护。
+            const compact = isInsideCompact(group)
             // 官方正在折叠或展开这一行，这一行的开合归它的批量动画管
             if (group.closest(MOTION_ROW_SELECTOR) !== null) continue
             // 「详细」与「完全展开」两档不收纳组体，而这两档里组头仍在 DOM，只是被裹进一个带 hidden 的壳，
@@ -95,15 +98,19 @@ export function installProcessFold(deferCollapse: () => boolean): {
             const phase = header.querySelector(SHIMMER_SELECTOR) === null ? CLOSED : RUNNING_STATE
             // 读者选了「下次发送时收起」：运行中照旧展开，结束后不抢收，那一次留给官方
             if (phase === CLOSED && deferCollapse()) continue
-            // 带实时细节的档位把这一段的细节接在组头标签后面，而那一段正是组内思考行正在出的字，组体开着时
-            // 两处一起出字。detail 与标签在同一个文本节点里，CSS 切不开，所以把标签那半截单独写到属性上，
-            // 样式表在组体展开时用它替掉整段文本
-            const headerText = header.textContent ?? ""
+            // 实时细节和标签同处一个文本节点；组体展开时只显示前半段，避免和组内思考重复。
+            const headerText = compact ? "" : header.textContent ?? ""
             const separatorAt = headerText.indexOf(DETAIL_SEPARATOR)
             const detailed = separatorAt >= 0
-            group.toggleAttribute(LIVE_DETAIL_ATTRIBUTE, detailed)
-            group.toggleAttribute(OPEN_ATTRIBUTE, !body.hasAttribute("hidden"))
-            if (detailed) {
+            group.toggleAttribute(LIVE_DETAIL_ATTRIBUTE, compact || detailed)
+            group.toggleAttribute(OPEN_ATTRIBUTE, !compact && !body.hasAttribute("hidden"))
+            if (compact) {
+                header.removeAttribute(LABEL_ATTRIBUTE)
+                header.style.removeProperty(LABEL_SPREAD_PROPERTY)
+                header.removeAttribute(LABEL_NAME_ATTRIBUTE)
+                // 成员挂在折叠体内，等第一条可见工作行到达再打开。
+                if (phase === RUNNING_STATE && !body.querySelector('[data-chat-flow-kind]:not([data-chat-group-part="reasoning"])')) continue
+            } else if (detailed) {
                 const label = headerText.slice(0, separatorAt)
                 // 这条路径每个扫描帧都会走到，值没变就别写：同值写入也要让 ::after 的 content 重新解析一遍。
                 // 两个属性各守各的，非实时细节那一支只摘 LABEL_NAME_ATTRIBUTE，两者可能一有一无
@@ -163,6 +170,11 @@ export function installProcessFold(deferCollapse: () => boolean): {
 
     document.addEventListener("click", rememberReaderTouched, true)
     document.addEventListener("keydown", rememberReaderTouched, true)
+    const syncAllGroups = (): void => {
+        syncGroups(document.querySelectorAll<HTMLElement>(PROCESS_GROUP_SELECTOR))
+    }
+    // 模式切换时立即重算组头与开合，保留本阶段的读者选择。
+    document.addEventListener(COMPACT_MODE_EVENT, syncAllGroups)
     // 装好之后先全量收敛一遍：页面里躺着的那些组也要归位
     syncGroups(document.querySelectorAll<HTMLElement>(PROCESS_GROUP_SELECTOR))
 
@@ -171,6 +183,7 @@ export function installProcessFold(deferCollapse: () => boolean): {
         dispose: () => {
             document.removeEventListener("click", rememberReaderTouched, true)
             document.removeEventListener("keydown", rememberReaderTouched, true)
+            document.removeEventListener(COMPACT_MODE_EVENT, syncAllGroups)
         },
     }
 }

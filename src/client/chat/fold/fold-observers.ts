@@ -8,6 +8,7 @@
  * closest 只是几层祖先的事，querySelectorAll 要遍历整篇文档，同样的活差着一个量级
  */
 import {motion} from "../motion/scheduler"
+import {COMPACT_HEAD_ATTRIBUTE} from "../compact/compact-styles"
 
 import {
     MOTION_ATTRIBUTE,
@@ -71,6 +72,7 @@ export function createFoldWatch(
             // 变化落在哪个节点上，就顺着它往上找一次，行、组与程序行一次问出来
             const target = record.target
             const changedElement = target instanceof Element ? target : target.parentElement
+            if (changedElement?.closest(`[${COMPACT_HEAD_ATTRIBUTE}]`)) continue
             const anchor = changedElement?.closest<HTMLElement>(ANCHOR_SELECTOR) ?? null
             const row = anchor !== null && anchor.matches(THINK_ROW_SELECTOR) ? anchor : null
             const group = anchor !== null && anchor.matches(PROCESS_GROUP_SELECTOR) ? anchor : null

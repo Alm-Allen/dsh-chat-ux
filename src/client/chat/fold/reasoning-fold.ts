@@ -12,6 +12,7 @@
 
 import {RUNNING_STATE, THINK_ROW_SELECTOR} from "../../dom-contract"
 import {beginProgrammaticToggle, endProgrammaticToggle, isProgrammaticToggle} from "./programmatic-toggle"
+import {COMPACT_MODE_EVENT, isInsideCompact} from "../compact/compact-styles"
 
 /**
  * 给整页安装思考行展开。sync 把给到的这些行拉回该有的样子，由共用的观察者每帧调一次；
@@ -35,10 +36,12 @@ export function installReasoningFold(): {
             if (phase === "") continue
             // 这个阶段里读者已经决定过这一行的状态，别碰它
             if (touchedPhaseMap.get(row) === phase) continue
-            if (row.hasAttribute("data-expanded") === (phase === RUNNING_STATE)) continue
-            // 一次没引起变化的点击，下一次也不会引起变化
-            if (attemptedPhaseMap.get(row) === phase) continue
-            attemptedPhaseMap.set(row, phase)
+            // 切入简洁档时收回之前自动打开的正文，切回时同一阶段仍能重新展开。
+            const expand = phase === RUNNING_STATE && !isInsideCompact(row)
+            if (row.hasAttribute("data-expanded") === expand) continue
+            const attempt = expand ? "open" : "close"
+            if (attemptedPhaseMap.get(row) === attempt) continue
+            attemptedPhaseMap.set(row, attempt)
             // 控件是哪种取决于 dsh 怎么配置这个展开区：expandOnRowClick 为真时整行就是按钮，否则是左侧那个
             // chevron。「第一个像按钮的后代」同时覆盖两种，不必依赖这一次构建选了哪一种
             const control = row.querySelector(`[role="button"], button`)
@@ -60,11 +63,17 @@ export function installReasoningFold(): {
         if (!(target instanceof Element)) return
         const row = target.closest(THINK_ROW_SELECTOR)
         if (row === null) return
+        if (isInsideCompact(row)) return
         touchedPhaseMap.set(row, row.getAttribute("data-state") ?? "")
     }
 
     document.addEventListener("click", rememberReaderTouched, true)
     document.addEventListener("keydown", rememberReaderTouched, true)
+    const syncAllRows = (): void => {
+        syncRows(document.querySelectorAll<HTMLElement>(THINK_ROW_SELECTOR))
+    }
+    // 模式切换不改变读者手动设置的开合。
+    document.addEventListener(COMPACT_MODE_EVENT, syncAllRows)
     // 装好之后先全量收敛一遍：页面里躺着的那些行也要归位
     syncRows(document.querySelectorAll<HTMLElement>(THINK_ROW_SELECTOR))
 
@@ -73,6 +82,7 @@ export function installReasoningFold(): {
         dispose: () => {
             document.removeEventListener("click", rememberReaderTouched, true)
             document.removeEventListener("keydown", rememberReaderTouched, true)
+            document.removeEventListener(COMPACT_MODE_EVENT, syncAllRows)
         },
     }
 }
