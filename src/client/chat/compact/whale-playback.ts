@@ -21,11 +21,11 @@ export function createWhalePlayback() {
             // 减弱动态或不支持离屏画布时共享一帧静止点阵，不回退到主线程动画。
             if (!still) {
                 const canvas = document.createElement("canvas")
-                canvas.width = canvas.height = whale.ICON_SIZE_PX * 2
+                canvas.width = canvas.height = whale.CELL_SIZE
                 const context = canvas.getContext("2d")
                 if (!context) return
                 const model = whale.createWhaleParticleModel()
-                context.scale(2, 2)
+                context.scale(whale.RASTER_SCALE, whale.RASTER_SCALE)
                 whale.drawWhaleFrame(context, model, 0, true)
                 still = canvas.toDataURL()
             }

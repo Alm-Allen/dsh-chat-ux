@@ -1,4 +1,5 @@
 /** 简洁档按轮次投影原生消息，切换展示或卸载时恢复默认投影。 */
+import {diffTotals} from "@deepseek-ai/dsh-client-ui-primitives"
 import type {ConfigForm, LocaleLike} from "../../settings/settings-scope"
 import type {NativeSlots} from "../native-entry"
 import {readTurnInfo, watchActivity} from "./activity"
@@ -398,9 +399,11 @@ function mountLiveHeader(
             if (!key) return clear()
             stopActivity = watchActivity(options.slots, sessionId, key, chinese, options.liveDiff, frame => {
                 if (frame.kind === "closed") return clear()
-                button.setAttribute("aria-label", frame.text || idle)
+                const added = frame.added === undefined ? "" : ` +${frame.added}`
+                const removed = frame.removed === undefined ? "" : ` -${frame.removed}`
+                button.setAttribute("aria-label", (frame.text || idle) + added + removed)
                 motion.update(frame)
-            })
+            }, diffTotals)
         },
         dispose() {
             stopActivity?.()

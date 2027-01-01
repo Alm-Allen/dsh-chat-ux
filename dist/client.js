@@ -2502,6 +2502,7 @@ const jsx_runtime_1 = require("react/jsx-runtime");
 const react_1 = require("react");
 const dsh_client_ui_primitives_1 = require("@deepseek-ai/dsh-client-ui-primitives");
 const patch_preview_1 = require("./patch-preview");
+const file_input_1 = require("./file-input");
 const digit_reel_1 = require("../reel/digit-reel");
 const paced_value_1 = require("../paced-value");
 const file_mutation_styles_1 = require("./file-mutation-styles");
@@ -2539,7 +2540,7 @@ function FileMutationRow(props) {
     // 准备态从 args 视图读取，派发后使用完整参数
     const parsedArgs = (0, react_1.useMemo)(() => {
         const head = callHead(block);
-        return head === null ? null : parseArgs(head.argsRaw);
+        return head === null ? null : (0, file_input_1.parseArgs)(head.argsRaw);
     }, [block]);
     const preparing = !("kind" in block) && block.phase === "preparing";
     const patchInput = typeof parsedArgs?.input === "string" ? parsedArgs.input : undefined;
@@ -2579,7 +2580,7 @@ function FileMutationRow(props) {
         if (!live)
             return null;
         if (patch === null)
-            return streamedTotals(block.name, block.args);
+            return (0, file_input_1.streamedTotals)(block.name, block.args);
         return patch.added || patch.removed ? { added: patch.added, removed: patch.removed } : null;
     }, [preparing, live, block, patch, hunkList]);
     const diffPhase = running ? "live" : "settled";
@@ -2631,8 +2632,8 @@ function diffHunks(block, parsedArgs) {
     if (!("kind" in block)) {
         // 开关关掉时这一支与接管之前逐字一样：派发后只看参数 JSON
         if (!liveDiffEnabled())
-            return intendedHunks(block.name, parsedArgs);
-        return intendedHunks(block.name, parsedArgs) ?? streamedHunks(block.name, block.args);
+            return (0, file_input_1.intendedHunks)(block.name, parsedArgs);
+        return (0, file_input_1.intendedHunks)(block.name, parsedArgs) ?? (0, file_input_1.streamedHunks)(block.name, block.args);
     }
     if (block.isError)
         return null;
@@ -2643,56 +2644,7 @@ function diffHunks(block, parsedArgs) {
     // write 的参数就是整份内容，edit 的参数就是那一对替换（replace_all 或写入失败时可能与实际不符）
     if (block.call === null)
         return null;
-    return intendedHunks(block.call.name, parsedArgs);
-}
-// 从调用参数派生改动：write 是整份内容，edit 是那一对替换
-// 参数这一侧不校验沙箱升级字段：dsh 0.2.1-alpha.1 把这道校验从客户端删掉了，它取决于会话沙箱模式、
-// 只有 Host 知道，客户端自己猜只会误杀合法行；它与内置同序，只看路径与字段类型
-function intendedHunks(name, parsedArgs) {
-    if (parsedArgs === null)
-        return null;
-    const path = pickString(parsedArgs, ["path", "file_path"]);
-    if (path === undefined)
-        return null;
-    if (name === "write") {
-        const content = parsedArgs.content;
-        return typeof content === "string" ? [{ path, oldText: null, newText: content }] : null;
-    }
-    if (name !== "edit")
-        return null;
-    const oldText = parsedArgs.old_string;
-    const newText = parsedArgs.new_string;
-    if (typeof oldText !== "string" || typeof newText !== "string")
-        return null;
-    const replaceAll = parsedArgs.replace_all;
-    if (replaceAll !== undefined && typeof replaceAll !== "boolean")
-        return null;
-    return [{ path, oldText: oldText === "" ? null : oldText, newText }];
-}
-// 从参数视图派生改动：准备态唯一拿得到的材料就是视图给出的字段文本，已解码，可能还没收尾
-// write 用已收到的那一截内容，与结算后 diffTotals 的计数恒等；edit 要两个字段都收尾才画，
-// 行级匹配在部分文本上没有稳定答案，半截 new 会先被算成删除、等字段收尾又变回来，宁可不画
-function streamedHunks(name, view) {
-    if (view === undefined)
-        return null;
-    const path = viewPath(view);
-    if (path === undefined)
-        return null;
-    if (name === "write") {
-        if (!view.has("content"))
-            return null;
-        const content = view.text("content");
-        return content === undefined ? null : [{ path, oldText: null, newText: content }];
-    }
-    if (name !== "edit")
-        return null;
-    if (!view.complete("old_string") || !view.complete("new_string"))
-        return null;
-    const oldText = view.text("old_string");
-    const newText = view.text("new_string");
-    if (oldText === undefined || newText === undefined)
-        return null;
-    return [{ path, oldText: oldText === "" ? null : oldText, newText }];
+    return (0, file_input_1.intendedHunks)(block.call.name, parsedArgs);
 }
 // 读结果元数据里真实应用的 hunks：empty 是元数据明确说没有改动，null 是不可用
 function appliedHunks(meta) {
@@ -2742,7 +2694,7 @@ function rowModel(toolName, block, parsedArgs, cwd, home, patch) {
         }
     }
     else {
-        const path = argumentPath(block, parsedArgs);
+        const path = (0, file_input_1.argumentPath)(block.args, parsedArgs);
         if (path !== undefined)
             targets.push({ path, label: shortenPath(path, cwd, home) });
     }
@@ -2777,45 +2729,6 @@ function callHead(block) {
         return block.call;
     return block.phase === "start" ? { name: block.name, argsRaw: block.argsRaw } : null;
 }
-// 解析原始参数 JSON：流式中途截断或不是对象时给 null
-function parseArgs(argsRaw) {
-    let parsedJson;
-    try {
-        parsedJson = JSON.parse(argsRaw);
-    }
-    catch {
-        return null;
-    }
-    if (typeof parsedJson !== "object" || parsedJson === null || Array.isArray(parsedJson))
-        return null;
-    return parsedJson;
-}
-// 按顺序取第一个非空字符串字段
-function pickString(parsedArgs, keys) {
-    for (const key of keys) {
-        const fieldValue = parsedArgs[key];
-        if (typeof fieldValue === "string" && fieldValue !== "")
-            return fieldValue;
-    }
-    return undefined;
-}
-// 目标路径：先读参数视图（准备态可能还不完整），再退回派发后的原始参数
-function argumentPath(block, parsedArgs) {
-    return viewPath(block.args) ?? (parsedArgs === null ? undefined : pickString(parsedArgs, ["path", "file_path"]));
-}
-// 路径的视图读法，与内置的文件变更行同一条规则：字段收尾了才算数，解码失败（转义不完整）也当没有
-function viewPath(view) {
-    if (view === undefined)
-        return undefined;
-    for (const key of ["path", "file_path"]) {
-        if (!view.has(key) || !view.complete(key))
-            continue;
-        const text = view.text(key);
-        if (text !== undefined && text !== "")
-            return text;
-    }
-    return undefined;
-}
 // 已收到的输入大小（KB）：内容字段的解码长度之和，口径与内置的文件变更行一致
 // 正在流进来的那个字段按已收到的部分算，收完的按整段算；一个内容字段都还没出现时给 null，行头不摆 0KB
 function contentKilobytes(view) {
@@ -2842,59 +2755,8 @@ function contentKilobytes(view) {
     kilobyteMap.set(view, stableKilobytes);
     return stableKilobytes;
 }
-// 每份参数视图、每个字段一份行数记忆：视图是原地追加的，所以只数新来的那一截
-// 键必须带上字段名，edit 那一对字段各数各的，共用一个键会互相算错
-const lineCountMap = new WeakMap();
 // 每份参数视图一份 KB 记忆，用来兜住解码一时读不出来的那些帧，不让这个数回落
 const kilobyteMap = new WeakMap();
-// 内容字段已收到的行数，按 dsh 自己的口径：末尾那个换行是行终止符、不算新的一行，正文为空是零行
-// 流式期每一批都要问一次，所以记住上一次数到哪、数出多少行，只扫新来的后缀；视图被换成新的一份
-// （字段收尾，或 settle 用权威文本替换）时记忆自然落空，整段重数一次
-function streamedLineCount(view, key) {
-    if (view === undefined)
-        return 0;
-    let memory = lineCountMap.get(view);
-    if (memory === undefined) {
-        memory = new Map();
-        lineCountMap.set(view, memory);
-    }
-    const remembered = memory.get(key);
-    const text = view.text(key);
-    // 转义序列还在路上时这个字段解码不出来，那不能读成这一段是空的：参数只追加，归零就是一次假的回落
-    if (text === undefined)
-        return remembered?.lines ?? 0;
-    const body = text.endsWith("\n") ? text.slice(0, -1) : text;
-    if (body === "")
-        return 0;
-    let lines = remembered?.lines ?? 1;
-    for (let at = remembered?.length ?? 0; at < body.length; at++)
-        if (body[at] === "\n")
-            lines++;
-    memory.set(key, { length: body.length, lines });
-    return lines;
-}
-// 准备态那两个数：write 是已收到的内容行数对 0，edit 是已收到的新文本行数对旧文本行数，两段各自数原始行数，
-// 所以都只往上长，结算之后再按真实 diff 修正一次（行级 diff 在部分文本上没有稳定答案，不用它）
-//
-// 两个字段各自到、各自开始数，不等另一半：等齐才画意味着要等参数里靠后的那个字段，实测滞后 4.5–6.8 s
-// （同一段参数流里 KB 在 96 ms 就显示）；先到的那一半先报数，等齐反而会把数过的那一半重报一次，读数往回跳
-function streamedTotals(name, view) {
-    if (view === undefined)
-        return null;
-    if (name === "write") {
-        return view.has("content") ? { added: streamedLineCount(view, "content"), removed: 0 } : null;
-    }
-    if (name !== "edit")
-        return null;
-    const hasOld = view.has("old_string");
-    const hasNew = view.has("new_string");
-    if (!hasOld && !hasNew)
-        return null;
-    return {
-        added: hasNew ? streamedLineCount(view, "new_string") : 0,
-        removed: hasOld ? streamedLineCount(view, "old_string") : 0,
-    };
-}
 // 把绝对路径缩成读者更容易对上的形状：先相对会话工作区，再把残留的主目录前缀写成 ~
 function shortenPath(path, cwd, home) {
     if (cwd !== undefined && cwd !== "" && path.startsWith(cwd)) {
@@ -3090,6 +2952,155 @@ function pathKey(path, cwd) {
     const absolute = cwd && !/^(?:[A-Za-z]:)?[\\/]/.test(path) ? cwd + "/" + path : path;
     const normalized = absolute.replace(/\\/g, "/").replace(/(^|\/)\.\//g, "$1").replace(/\/{2,}/g, "/");
     return /^[A-Za-z]:\//.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+    };
+
+    __registry["chat/file-mutation/file-input.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.parseArgs = parseArgs;
+exports.argumentPath = argumentPath;
+exports.intendedHunks = intendedHunks;
+exports.streamedHunks = streamedHunks;
+exports.streamedTotals = streamedTotals;
+// 解析原始参数 JSON：流式中途截断或不是对象时给 null
+function parseArgs(argsRaw) {
+    let parsedJson;
+    try {
+        parsedJson = JSON.parse(argsRaw);
+    }
+    catch {
+        return null;
+    }
+    if (typeof parsedJson !== "object" || parsedJson === null || Array.isArray(parsedJson))
+        return null;
+    return parsedJson;
+}
+// 目标路径：先读参数视图（准备态可能还不完整），再退回派发后的原始参数
+function argumentPath(view, parsedArgs) {
+    return viewPath(view) ?? (parsedArgs === null ? undefined : pickString(parsedArgs, ["path", "file_path"]));
+}
+// 从调用参数派生改动：write 是整份内容，edit 是那一对替换
+// 参数这一侧不校验沙箱升级字段：dsh 0.2.1-alpha.1 把这道校验从客户端删掉了，它取决于会话沙箱模式、
+// 只有 Host 知道，客户端自己猜只会误杀合法行；它与内置同序，只看路径与字段类型
+function intendedHunks(name, parsedArgs) {
+    if (parsedArgs === null)
+        return null;
+    const path = pickString(parsedArgs, ["path", "file_path"]);
+    if (path === undefined)
+        return null;
+    if (name === "write") {
+        const content = parsedArgs.content;
+        return typeof content === "string" ? [{ path, oldText: null, newText: content }] : null;
+    }
+    if (name !== "edit")
+        return null;
+    const oldText = parsedArgs.old_string;
+    const newText = parsedArgs.new_string;
+    if (typeof oldText !== "string" || typeof newText !== "string")
+        return null;
+    const replaceAll = parsedArgs.replace_all;
+    if (replaceAll !== undefined && typeof replaceAll !== "boolean")
+        return null;
+    return [{ path, oldText: oldText === "" ? null : oldText, newText }];
+}
+// 从参数视图派生改动：准备态唯一拿得到的材料就是视图给出的字段文本，已解码，可能还没收尾
+// write 用已收到的那一截内容，与结算后 diffTotals 的计数恒等；edit 要两个字段都收尾才画，
+// 行级匹配在部分文本上没有稳定答案，半截 new 会先被算成删除、等字段收尾又变回来，宁可不画
+function streamedHunks(name, view) {
+    if (view === undefined)
+        return null;
+    const path = viewPath(view);
+    if (path === undefined)
+        return null;
+    if (name === "write") {
+        if (!view.has("content"))
+            return null;
+        const content = view.text("content");
+        return content === undefined ? null : [{ path, oldText: null, newText: content }];
+    }
+    if (name !== "edit")
+        return null;
+    if (!view.complete("old_string") || !view.complete("new_string"))
+        return null;
+    const oldText = view.text("old_string");
+    const newText = view.text("new_string");
+    if (oldText === undefined || newText === undefined)
+        return null;
+    return [{ path, oldText: oldText === "" ? null : oldText, newText }];
+}
+// 准备态那两个数：write 是已收到的内容行数对 0，edit 是已收到的新文本行数对旧文本行数，两段各自数原始行数，
+// 所以都只往上长，结算之后再按真实 diff 修正一次（行级 diff 在部分文本上没有稳定答案，不用它）
+//
+// 两个字段各自到、各自开始数，不等另一半：等齐才画意味着要等参数里靠后的那个字段，实测滞后 4.5–6.8 s
+// （同一段参数流里 KB 在 96 ms 就显示）；先到的那一半先报数，等齐反而会把数过的那一半重报一次，读数往回跳
+function streamedTotals(name, view) {
+    if (view === undefined)
+        return null;
+    if (name === "write") {
+        return view.has("content") ? { added: streamedLineCount(view, "content"), removed: 0 } : null;
+    }
+    if (name !== "edit")
+        return null;
+    const hasOld = view.has("old_string");
+    const hasNew = view.has("new_string");
+    if (!hasOld && !hasNew)
+        return null;
+    return {
+        added: hasNew ? streamedLineCount(view, "new_string") : 0,
+        removed: hasOld ? streamedLineCount(view, "old_string") : 0,
+    };
+}
+// 按顺序取第一个非空字符串字段
+function pickString(parsedArgs, keys) {
+    for (const key of keys) {
+        const fieldValue = parsedArgs[key];
+        if (typeof fieldValue === "string" && fieldValue !== "")
+            return fieldValue;
+    }
+    return undefined;
+}
+// 路径的视图读法，与内置的文件变更行同一条规则：字段收尾了才算数，解码失败（转义不完整）也当没有
+function viewPath(view) {
+    if (view === undefined)
+        return undefined;
+    for (const key of ["path", "file_path"]) {
+        if (!view.has(key) || !view.complete(key))
+            continue;
+        const text = view.text(key);
+        if (text !== undefined && text !== "")
+            return text;
+    }
+    return undefined;
+}
+// 每份参数视图、每个字段一份行数记忆：视图是原地追加的，所以只数新来的那一截
+// 键必须带上字段名，edit 那一对字段各数各的，共用一个键会互相算错
+const lineCountMap = new WeakMap();
+// 内容字段已收到的行数，按 dsh 自己的口径：末尾那个换行是行终止符、不算新的一行，正文为空是零行
+// 流式期每一批都要问一次，所以记住上一次数到哪、数出多少行，只扫新来的后缀；视图被换成新的一份
+// （字段收尾，或 settle 用权威文本替换）时记忆自然落空，整段重数一次
+function streamedLineCount(view, key) {
+    if (view === undefined)
+        return 0;
+    let memory = lineCountMap.get(view);
+    if (memory === undefined) {
+        memory = new Map();
+        lineCountMap.set(view, memory);
+    }
+    const remembered = memory.get(key);
+    const text = view.text(key);
+    // 转义序列还在路上时这个字段解码不出来，那不能读成这一段是空的：参数只追加，归零就是一次假的回落
+    if (text === undefined)
+        return remembered?.lines ?? 0;
+    const body = text.endsWith("\n") ? text.slice(0, -1) : text;
+    if (body === "")
+        return 0;
+    let lines = remembered?.lines ?? 1;
+    for (let at = remembered?.length ?? 0; at < body.length; at++)
+        if (body[at] === "\n")
+            lines++;
+    memory.set(key, { length: body.length, lines });
+    return lines;
 }
     };
 
@@ -4896,7 +4907,17 @@ function formatCompactElapsed(elapsedMs, chinese) {
         return chinese ? `${minutes}分${seconds}秒` : `${minutes}m${seconds}s`;
     return chinese ? `${seconds}秒` : `${seconds}s`;
 }
+// 原生轮次耗时按钮在主文档，运行时和分段标题在投影层，两者共用思考行的字号。
+const HEADER_TYPE = `
+  font-size: max(11px, calc(var(--dsh-content-font-size, 14px) - 2px));
+  color: var(--dsw-alias-label-primary, inherit);
+`;
 exports.COMPACT_SHELL_CSS = `
+html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [slot^="dsh-title-"] button[data-turn-process] {
+  ${HEADER_TYPE}
+  border-bottom: none;
+}
+
 /* 只有成功接上轮次头后才把底部状态让给它，保留宿主的无障碍播报。 */
 html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [data-chat-running] {
   position: absolute !important;
@@ -4949,18 +4970,18 @@ section { display: contents; }
   min-width: 0;
   gap: 6px;
   margin: 16px 0 0;
-  padding: 0;
+  box-sizing: border-box;
+  min-height: 33px;
+  padding: 4px 0;
   border: 0;
   background: none;
-  color: var(--dsw-alias-label-tertiary);
   font: inherit;
-  font-size: var(--dsh-content-font-size, 14px);
+  ${HEADER_TYPE}
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
   cursor: pointer;
   text-align: left;
   user-select: none;
 }
-[data-chat-ux-compact-head]:is(:hover,:focus-visible) { color: var(--dsw-alias-label-secondary); }
 [data-chat-ux-compact-head]::after {
   content: "";
   flex: none;
@@ -4984,10 +5005,8 @@ section { display: contents; }
   padding-left: 8px;
   color: inherit;
   font-family: var(--ds-font-family-code);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  opacity: 0.72;
   white-space: nowrap;
 }
 [data-chat-ux-compact-body] {
@@ -5000,6 +5019,20 @@ section { display: contents; }
   overflow-anchor: none;
 }
 [data-chat-ux-compact-body][hidden="until-found"] { height: 0; overflow: clip; }
+/* 阴影贴在滚动区上沿，不占内容高度；空段自然裁掉，折叠时不留痕。 */
+[data-chat-ux-compact-body]:not([hidden])::before {
+  content: "";
+  display: block;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 0;
+  pointer-events: none;
+  box-shadow: 0 0 8px 1px rgb(0 0 0 / 22%);
+}
+:host-context(body[data-ds-dark-theme]) [data-chat-ux-compact-body]:not([hidden])::before {
+  box-shadow: 0 0 8px 1px rgb(0 0 0 / 48%);
+}
 [data-chat-ux-compact-body] > div { display: flex; flex-direction: column; min-width: 0; }
 slot::slotted([slot^="dsh-body-"]) { flex: none; min-width: 0; }
 
@@ -5268,7 +5301,7 @@ function installProcessFold(deferCollapse) {
         for (const group of groups) {
             if (!group.isConnected)
                 continue;
-            // 简洁档只接管标题，程序和工具仍沿用原来的开合、手动选择和滚动保护。
+            // 简洁档接管标题，原生过程组仍可展开工具摘要；程序行由读者手动开合。
             const compact = (0, compact_styles_1.isInsideCompact)(group);
             // 官方正在折叠或展开这一行，这一行的开合归它的批量动画管
             if (group.closest(dom_contract_1.MOTION_ROW_SELECTOR) !== null)
@@ -5406,6 +5439,7 @@ function installProcessFold(deferCollapse) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.installProgramFold = installProgramFold;
 const dom_contract_1 = require("../../dom-contract");
+const compact_styles_1 = require("../compact/compact-styles");
 const fold_glide_1 = require("./fold-glide");
 const programmatic_toggle_1 = require("./programmatic-toggle");
 // 程序行的开合控件；只有非准备态且可折叠时才有
@@ -5421,16 +5455,23 @@ function installProgramFold() {
     const touchedPhaseMap = new WeakMap();
     // 某个程序行最后一次被尝试切换时处在哪个阶段，所以没引起变化的点击不会被反复重试。
     // 到达目标状态时会清掉，useDisclosure 被 reset 之后同一阶段仍能再展开
-    const attemptedPhaseMap = new WeakMap();
+    let attemptedPhaseMap = new WeakMap();
     // 这一行本次跑过 running；只有这样的行跑完后才自动收起
-    const seenRunning = new WeakSet();
+    let seenRunning = new WeakSet();
     // 等 fold-glide 空闲再逐行处理的程序行；同一个行重复进来只留一份
     const queuedPrograms = new Set();
     // 排上的下一轮 drain
     let drainTimer = null;
     let disposed = false;
+    let compact = false;
+    function clearQueue() {
+        if (drainTimer !== null)
+            window.clearTimeout(drainTimer);
+        drainTimer = null;
+        queuedPrograms.clear();
+    }
     function scheduleDrain(delay) {
-        if (disposed || drainTimer !== null)
+        if (disposed || compact || drainTimer !== null)
             return;
         drainTimer = window.setTimeout(() => {
             drainTimer = null;
@@ -5440,7 +5481,7 @@ function installProgramFold() {
     // 一次只点一行：点击后 fold-glide 要么在等 React 挂展开体，要么在跑高度动画，
     // 等它空闲再处理下一行，避免第二个点击取消第一个 intent 或被 shutting 吞掉
     function drain() {
-        if (disposed)
+        if (disposed || compact)
             return;
         if ((0, fold_glide_1.isFoldGlideBusy)()) {
             scheduleDrain(DRAIN_POLL_MS);
@@ -5508,6 +5549,8 @@ function installProgramFold() {
     }
     // 把给到的这些程序行排进队列；真正的点击由 drain 一行一行做
     const syncPrograms = (programs) => {
+        if (compact)
+            return;
         for (const program of programs) {
             if (!program.isConnected)
                 continue;
@@ -5538,18 +5581,27 @@ function installProgramFold() {
             program = program.parentElement?.closest(dom_contract_1.PROGRAM_CALL_SELECTOR) ?? null;
         }
     };
+    // 简洁档只保留手动选择。取消已排队的点击，切回时也不补收在简洁档结束的程序。
+    const syncMode = () => {
+        compact = (0, compact_styles_1.isInsideCompact)(document.documentElement);
+        if (compact) {
+            clearQueue();
+            attemptedPhaseMap = new WeakMap();
+            seenRunning = new WeakSet();
+            return;
+        }
+        syncPrograms(document.querySelectorAll(dom_contract_1.PROGRAM_CALL_SELECTOR));
+    };
     document.addEventListener("click", rememberReaderTouched, true);
     document.addEventListener("keydown", rememberReaderTouched, true);
-    // 装好之后先全量收敛一遍：页面里躺着的那些程序行也要归位
-    syncPrograms(document.querySelectorAll(dom_contract_1.PROGRAM_CALL_SELECTOR));
+    document.addEventListener(compact_styles_1.COMPACT_MODE_EVENT, syncMode);
+    syncMode();
     return {
         sync: syncPrograms,
         dispose: () => {
             disposed = true;
-            if (drainTimer !== null)
-                window.clearTimeout(drainTimer);
-            drainTimer = null;
-            queuedPrograms.clear();
+            clearQueue();
+            document.removeEventListener(compact_styles_1.COMPACT_MODE_EVENT, syncMode);
             document.removeEventListener("click", rememberReaderTouched, true);
             document.removeEventListener("keydown", rememberReaderTouched, true);
         },
@@ -8684,6 +8736,8 @@ const remainingParts = ["active", "pending", "blocked"];
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.installCompactShell = installCompactShell;
+/** 简洁档按轮次投影原生消息，切换展示或卸载时恢复默认投影。 */
+const dsh_client_ui_primitives_1 = require("@deepseek-ai/dsh-client-ui-primitives");
 const activity_1 = require("./activity");
 const motion_1 = require("./motion");
 const turn_plan_1 = require("./turn-plan");
@@ -9092,9 +9146,11 @@ function mountLiveHeader(section, start, options, sessionId, chinese, playback) 
             stopActivity = (0, activity_1.watchActivity)(options.slots, sessionId, key, chinese, options.liveDiff, frame => {
                 if (frame.kind === "closed")
                     return clear();
-                button.setAttribute("aria-label", frame.text || idle);
+                const added = frame.added === undefined ? "" : ` +${frame.added}`;
+                const removed = frame.removed === undefined ? "" : ` -${frame.removed}`;
+                button.setAttribute("aria-label", (frame.text || idle) + added + removed);
                 motion.update(frame);
-            });
+            }, dsh_client_ui_primitives_1.diffTotals);
         },
         dispose() {
             stopActivity?.();
@@ -9153,7 +9209,7 @@ function readTurnInfo(slots, sessionId, nodeKey, replies) {
         return {};
     }
 }
-function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit) {
+function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit, countDiff) {
     let disposed = false;
     let busy = false;
     let dirty = false;
@@ -9373,13 +9429,17 @@ function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit) {
             const name = normalizeInline(stringValue(block.name));
             const callId = stringValue(block.callId);
             const args = recordOf(block.args);
-            if (name === "run_code" && stringValue(block.phase) === "preparing") {
+            const preparing = block.phase === "preparing";
+            if (name === "write" || name === "edit" || name === "apply_patch") {
+                const intent = (0, file_intent_1.readFileCall)(name, block, !preparing || liveDiffOn(liveDiff), countDiff);
+                return finalizeDraft(buildFileDraft(intent, callId || runningTool.memberKey, onlyThinking, startTime));
+            }
+            if (name === "run_code" && preparing) {
                 const code = args && argTextPrefix(args, "code", file_intent_1.MAX_INTENT_LENGTH + 1);
                 const intent = code ? (0, file_intent_1.readFileIntent)(code) : null;
                 if (intent) {
-                    const draft = buildFileDraft(intent, callId || runningTool.memberKey, onlyThinking, startTime);
-                    if (draft)
-                        return finalizeDraft(draft);
+                    const preview = liveDiffOn(liveDiff) ? intent : { tool: intent.tool, path: intent.path };
+                    return finalizeDraft(buildFileDraft(preview, callId || runningTool.memberKey, onlyThinking, startTime));
                 }
             }
             const activity = toolActivity(name);
@@ -9428,14 +9488,9 @@ function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit) {
         });
     }
     function buildFileDraft(intent, identity, onlyThinking, startTime) {
-        const { tool } = intent;
+        const { tool, added, removed } = intent;
         const path = normalizeInline(intent.path);
-        if (path === "")
-            return undefined;
-        const text = formatFileText(fileIntentVerb(tool, chinese), path);
-        const showCounts = liveDiffOn(liveDiff);
-        const added = showCounts ? intent.added : undefined;
-        const removed = showCounts ? intent.removed : undefined;
+        const text = path ? formatFileText(fileIntentVerb(tool, chinese), path) : toolLabel(toolActivity(tool), chinese);
         return {
             kind: "file",
             text,
@@ -9907,6 +9962,8 @@ function readToolDetail(args) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.MAX_INTENT_LENGTH = void 0;
 exports.readFileIntent = readFileIntent;
+exports.readFileCall = readFileCall;
+const file_input_1 = require("../file-mutation/file-input");
 const patch_preview_1 = require("../file-mutation/patch-preview");
 exports.MAX_INTENT_LENGTH = 65536;
 // 只从程序开头消费完整、直接的调用。遇到不认识的语法就停，不在注释、字符串或条件分支里搜索工具名
@@ -10062,6 +10119,42 @@ function readFileIntent(code) {
         take(/;\s*/y);
     }
     return intent;
+}
+/** 直接调用和程序子调用走相同的参数视图，不依赖文件变更行是否已展开。 */
+function readFileCall(tool, block, showCounts, countDiff) {
+    const preparing = block.phase === "preparing";
+    const parsed = !preparing && typeof block.argsRaw === "string" ? (0, file_input_1.parseArgs)(block.argsRaw) : null;
+    const view = isFileArgs(block.args) ? block.args : undefined;
+    if (tool === "apply_patch") {
+        const input = typeof parsed?.input === "string" ? parsed.input : view?.text("input");
+        const patch = (0, patch_preview_1.readPatch)(input, preparing ? view : undefined);
+        const path = patch?.files.map(file => file.moveTo ?? file.path).join(" · ") ?? "";
+        if (!patch || !showCounts)
+            return { tool, path };
+        if (preparing) {
+            const { added, removed } = patch;
+            return added || removed ? { tool, path, added, removed } : { tool, path };
+        }
+        const hunks = (0, patch_preview_1.patchHunks)(input, patch, undefined);
+        return { tool, path, ...(hunks && countDiff(hunks)) };
+    }
+    const path = (0, file_input_1.argumentPath)(view, parsed) ?? "";
+    if (!showCounts)
+        return { tool, path };
+    // 全部替换的匹配次数未知，不能把一处替换的行数报作整个文件的统计。
+    if (tool === "edit" && (parsed?.replace_all === true || (view?.has("replace_all") && view.value?.("replace_all") !== false))) {
+        return { tool, path };
+    }
+    if (preparing)
+        return { tool, path, ...(0, file_input_1.streamedTotals)(tool, view) };
+    const hunks = (0, file_input_1.intendedHunks)(tool, parsed) ?? (0, file_input_1.streamedHunks)(tool, view);
+    return { tool, path, ...(hunks && countDiff(hunks)) };
+}
+function isFileArgs(value) {
+    if (!value || typeof value !== "object")
+        return false;
+    const args = value;
+    return typeof args.has === "function" && typeof args.complete === "function" && typeof args.text === "function";
 }
 function countLines(text) {
     let lines = text.endsWith("\n") ? 0 : 1;
@@ -10219,6 +10312,7 @@ function mountCompactMotion(container, turnStart, playback) {
         if (slide) {
             const ghostElement = doc.createElement("span");
             ghostElement.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.ghost, "");
+            ghostElement.toggleAttribute(motion_styles_1.COMPACT_ATTRIBUTE.thinking, content.hasAttribute(motion_styles_1.COMPACT_ATTRIBUTE.thinking));
             ghostElement.setAttribute("aria-hidden", "true");
             ghostElement.style.transform = track.style.transform === "" ? "translateX(0px)" : track.style.transform;
             ghostElement.textContent = baseText.data;
@@ -10242,13 +10336,11 @@ function mountCompactMotion(container, turnStart, playback) {
     const update = ({ text, lineKey, kind, added, removed }) => {
         if (disposed)
             return;
-        line.toggleAttribute(motion_styles_1.COMPACT_ATTRIBUTE.thinking, kind === "thinking");
         const nextText = normalizeSingleLine(text);
         const countsChanged = syncCounts(added, removed);
-        if (currentLineKey !== lineKey) {
+        if (currentLineKey !== lineKey)
             changeLine(nextText, lineKey);
-            return;
-        }
+        content.toggleAttribute(motion_styles_1.COMPACT_ATTRIBUTE.thinking, kind === "thinking");
         if (nextText === displayedText) {
             if (countsChanged && !lineResizeObserver)
                 measureLine();
@@ -10373,8 +10465,8 @@ exports.COMPACT_MOTION_CSS = `
   contain: paint;
   display: block;
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: ${whale_1.whale.ICON_SIZE_PX}px;
+  height: ${whale_1.whale.ICON_SIZE_PX}px;
   margin-inline-end: 8px;
 }
 
@@ -10419,7 +10511,6 @@ exports.COMPACT_MOTION_CSS = `
 
 /* 文字只占剩余宽度，单行裁切，不把组头撑宽；颜色使用宿主正文令牌，浅深两套都保持足够对比度 */
 [${A.line}] {
-  --dsh-chat-ux-compact-text: var(--dsw-alias-label-secondary, #505968);
   position: relative;
   display: block;
   flex: 1 1 0%;
@@ -10427,17 +10518,11 @@ exports.COMPACT_MOTION_CSS = `
   max-width: 100%;
   overflow: hidden;
   white-space: nowrap;
-  color: var(--dsh-chat-ux-compact-text);
   -webkit-font-smoothing: antialiased;
 }
 
-:host-context(body[data-ds-dark-theme]) [${A.line}] {
-  --dsh-chat-ux-compact-text: var(--dsw-alias-label-secondary, #b8c1cf);
-}
-
 /* 思考退到辅助文字层级，不改变文件名、工具提示、计时或回复正文。 */
-[${A.line}][${A.thinking}] {
-  font-size: max(11px, calc(var(--dsh-content-font-size, 14px) - 2px));
+[${A.thinking}] {
   font-weight: 400;
   color: var(--dsw-alias-label-tertiary, #80838b);
 }
@@ -10491,7 +10576,6 @@ exports.COMPACT_MOTION_CSS = `
   margin-inline-start: 8px;
   white-space: nowrap;
   font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px);
   font-variant-numeric: tabular-nums;
 }
 
@@ -10539,7 +10623,11 @@ exports.whale = void 0;
 exports.createWhaleRenderer = createWhaleRenderer;
 // 加载器只提供单文件客户端。此函数会原样交给 Worker，不能捕获模块变量或外部依赖。
 function createWhaleRenderer() {
-    const ICON_SIZE_PX = 20;
+    // 保持原始点位和轨迹的坐标系不变，图集与静帧均按显示尺寸的两倍采样。
+    const MODEL_SIZE = 20;
+    const ICON_SIZE_PX = MODEL_SIZE * 1.25;
+    const CELL_SIZE = ICON_SIZE_PX * 2;
+    const RASTER_SCALE = CELL_SIZE / MODEL_SIZE;
     const ICON_CYCLE_MS = 8000;
     const ICON_COLUMNS = 24;
     const ICON_ROWS = 20;
@@ -10580,7 +10668,7 @@ function createWhaleRenderer() {
         [9.7, 5.49, 0.37], [14.81, 4.8, 0.38],
     ]);
     function createWhaleParticleModel() {
-        const size = ICON_SIZE_PX;
+        const size = MODEL_SIZE;
         const count = ICON_PARTICLE_COUNT;
         const targetCount = targets.length;
         const sphereX = new Float32Array(count);
@@ -10683,22 +10771,20 @@ function createWhaleRenderer() {
         context.globalAlpha = 1;
     }
     async function renderAtlas() {
-        // 固定两倍采样，整张 960 × 800，避免高 DPI 窗口放大图集的内存开销。
-        const cell = ICON_SIZE_PX * 2;
-        const canvas = new OffscreenCanvas(ICON_COLUMNS * cell, ICON_ROWS * cell);
+        const canvas = new OffscreenCanvas(ICON_COLUMNS * CELL_SIZE, ICON_ROWS * CELL_SIZE);
         const context = canvas.getContext("2d");
         if (!context)
             throw new Error("2D canvas unavailable");
         const model = createWhaleParticleModel();
         const frames = ICON_COLUMNS * ICON_ROWS;
         for (let i = 0; i < frames; i++) {
-            context.setTransform(2, 0, 0, 2, (i % ICON_COLUMNS) * cell, Math.floor(i / ICON_COLUMNS) * cell);
+            context.setTransform(RASTER_SCALE, 0, 0, RASTER_SCALE, (i % ICON_COLUMNS) * CELL_SIZE, Math.floor(i / ICON_COLUMNS) * CELL_SIZE);
             drawWhaleFrame(context, model, i * ICON_CYCLE_MS / frames);
         }
         return canvas.convertToBlob();
     }
     return {
-        ICON_SIZE_PX, ICON_CYCLE_MS, ICON_COLUMNS, ICON_ROWS, ICON_PARTICLE_COUNT,
+        ICON_SIZE_PX, CELL_SIZE, RASTER_SCALE, ICON_CYCLE_MS, ICON_COLUMNS, ICON_ROWS, ICON_PARTICLE_COUNT,
         ICON_SPHERE_END_MS, ICON_WHALE_IN_END_MS, ICON_HOLD_END_MS, ICON_WHALE_OUT_END_MS,
         createWhaleParticleModel, resolveWhaleMotion, drawWhaleFrame, renderAtlas,
     };
@@ -10798,12 +10884,12 @@ function createWhalePlayback() {
             // 减弱动态或不支持离屏画布时共享一帧静止点阵，不回退到主线程动画。
             if (!still) {
                 const canvas = document.createElement("canvas");
-                canvas.width = canvas.height = whale_1.whale.ICON_SIZE_PX * 2;
+                canvas.width = canvas.height = whale_1.whale.CELL_SIZE;
                 const context = canvas.getContext("2d");
                 if (!context)
                     return;
                 const model = whale_1.whale.createWhaleParticleModel();
-                context.scale(2, 2);
+                context.scale(whale_1.whale.RASTER_SCALE, whale_1.whale.RASTER_SCALE);
                 whale_1.whale.drawWhaleFrame(context, model, 0, true);
                 still = canvas.toDataURL();
             }

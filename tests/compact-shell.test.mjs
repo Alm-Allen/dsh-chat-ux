@@ -40,6 +40,17 @@ test("简洁档样式全部限定在 html 标记下，并隐藏原生重复内�
     assert.ok(!COMPACT_SHELL_CSS.includes("预计"))
 })
 
+test("轮次标题与计时沿用思考字号，只有展开的内容区有顶部阴影", () => {
+    for (const css of [COMPACT_SHELL_CSS, COMPACT_SECTION_CSS]) {
+        assert.ok(css.includes("font-size: max(11px, calc(var(--dsh-content-font-size, 14px) - 2px))"))
+        assert.ok(css.includes("var(--dsw-alias-label-primary"))
+        assert.doesNotMatch(css, /label-tertiary|font-size-secondary|opacity:/)
+    }
+    assert.ok(COMPACT_SECTION_CSS.includes("min-height: 33px"))
+    const shadow = COMPACT_SECTION_CSS.split(`[${COMPACT_BODY_ATTRIBUTE}]:not([hidden])::before {`)[1]?.split("}")[0]
+    assert.ok(shadow?.includes("position: sticky;") && shadow.includes("pointer-events: none;") && shadow.includes("box-shadow:"))
+})
+
 test("新轮次和标准档同样限高、始终只保留一根纵向滚动条，并继承宿主滚动条主题", () => {
     assert.ok(COMPACT_SHELL_CSS.includes("max-height: none"))
     assert.ok(COMPACT_SECTION_CSS.includes("max-height: min(400px, 50vh)"))

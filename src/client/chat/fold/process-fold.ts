@@ -85,7 +85,7 @@ export function installProcessFold(deferCollapse: () => boolean): {
     const syncGroups = (groups: Iterable<HTMLElement>): void => {
         for (const group of groups) {
             if (!group.isConnected) continue
-            // 简洁档只接管标题，程序和工具仍沿用原来的开合、手动选择和滚动保护。
+            // 简洁档接管标题，原生过程组仍可展开工具摘要；程序行由读者手动开合。
             const compact = isInsideCompact(group)
             // 官方正在折叠或展开这一行，这一行的开合归它的批量动画管
             if (group.closest(MOTION_ROW_SELECTOR) !== null) continue

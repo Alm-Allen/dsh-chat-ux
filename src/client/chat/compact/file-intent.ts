@@ -1,4 +1,6 @@
-import {readPatch} from "../file-mutation/patch-preview"
+import type {diffTotals} from "@deepseek-ai/dsh-client-ui-primitives"
+import {argumentPath, intendedHunks, parseArgs, streamedHunks, streamedTotals, type FileArgs} from "../file-mutation/file-input"
+import {patchHunks, readPatch} from "../file-mutation/patch-preview"
 
 export const MAX_INTENT_LENGTH = 65536
 
@@ -125,6 +127,46 @@ export function readFileIntent(code: string): FileIntent | null {
         take(/;\s*/y)
     }
     return intent
+}
+
+/** 直接调用和程序子调用走相同的参数视图，不依赖文件变更行是否已展开。 */
+export function readFileCall(
+    tool: FileIntent["tool"],
+    block: Record<string, unknown>,
+    showCounts: boolean,
+    countDiff: typeof diffTotals,
+): FileIntent {
+    const preparing = block.phase === "preparing"
+    const parsed = !preparing && typeof block.argsRaw === "string" ? parseArgs(block.argsRaw) : null
+    const view = isFileArgs(block.args) ? block.args : undefined
+    if (tool === "apply_patch") {
+        const input = typeof parsed?.input === "string" ? parsed.input : view?.text("input")
+        const patch = readPatch(input, preparing ? view : undefined)
+        const path = patch?.files.map(file => file.moveTo ?? file.path).join(" · ") ?? ""
+        if (!patch || !showCounts) return {tool, path}
+        if (preparing) {
+            const {added, removed} = patch
+            return added || removed ? {tool, path, added, removed} : {tool, path}
+        }
+        const hunks = patchHunks(input, patch, undefined)
+        return {tool, path, ...(hunks && countDiff(hunks))}
+    }
+
+    const path = argumentPath(view, parsed) ?? ""
+    if (!showCounts) return {tool, path}
+    // 全部替换的匹配次数未知，不能把一处替换的行数报作整个文件的统计。
+    if (tool === "edit" && (parsed?.replace_all === true || (view?.has("replace_all") && view.value?.("replace_all") !== false))) {
+        return {tool, path}
+    }
+    if (preparing) return {tool, path, ...streamedTotals(tool, view)}
+    const hunks = intendedHunks(tool, parsed) ?? streamedHunks(tool, view)
+    return {tool, path, ...(hunks && countDiff(hunks))}
+}
+
+function isFileArgs(value: unknown): value is FileArgs {
+    if (!value || typeof value !== "object") return false
+    const args = value as Partial<FileArgs>
+    return typeof args.has === "function" && typeof args.complete === "function" && typeof args.text === "function"
 }
 
 function countLines(text: string): number {

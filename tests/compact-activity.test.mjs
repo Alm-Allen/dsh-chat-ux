@@ -95,6 +95,7 @@ function startWatcher(slots, options = {}) {
             frames.push(frame)
             options.onEmit?.(frame, frames)
         },
+        options.countDiff,
     )
     return {frames, stop, latest: () => frames.at(-1)}
 }
@@ -386,6 +387,100 @@ test("run_code 生成时的文件预告、实时计数与派发后的正文切�
     assert.equal(frame.removed, undefined)
     assert.equal(frame.lineKey, toolKey)
 
+    stop()
+})
+
+test("直接编辑分批显示增删行，派发后用宿主差异统计扣除上下文", () => {
+    const slots = createSlots()
+    const groupSource = createSource(groupSnapshot([toolMember("t1")]))
+    const {args, state} = makeArgs({file_path: "a.ts", old_string: "shared\nold\n"})
+    args.complete = key => key === "file_path" || !state.preparing
+    const edit = phase => toolNode("t1", runningRoot("edit", args, {phase}))
+    const source = createSource(edit("preparing"))
+    connectFlow(slots, {groupSource, nodeSources: new Map([["t1", source]])})
+    let live = true
+    const calls = []
+    const {latest, stop} = startWatcher(slots, {
+        liveDiff: () => live,
+        countDiff: hunks => {
+            calls.push(hunks)
+            return {added: 2, removed: 1}
+        },
+    })
+    const key = latest().lineKey
+    assert.equal(latest().text, "正在编辑 a.ts")
+    assert.deepEqual([latest().added, latest().removed], [0, 2])
+    state.values.new_string = "shared\nnew\nextra"
+    source.set(edit("preparing"))
+    assert.equal(latest().lineKey, key)
+    assert.deepEqual([latest().added, latest().removed], [3, 2])
+    live = false
+    source.set(edit("preparing"))
+    assert.deepEqual([latest().added, latest().removed], [undefined, undefined])
+    assert.equal(calls.length, 0)
+    state.preparing = false
+    source.set(edit("start"))
+    assert.equal(latest().lineKey, key)
+    assert.deepEqual(calls, [[{path: "a.ts", oldText: "shared\nold\n", newText: "shared\nnew\nextra"}]])
+    assert.deepEqual([latest().added, latest().removed], [2, 1])
+    stop()
+})
+
+test("程序行未展开时，真实子调用仍按文件参数显示行数，切换工具不残留", () => {
+    const slots = createSlots()
+    const groupSource = createSource(groupSnapshot([toolMember("t1")]))
+    const nested = (name, input) => toolNode("t1", runningRoot("run_code", undefined, {subCalls: [
+        {...runningRoot(name, undefined, {callId: "child-" + name, time: 3000}), argsRaw: JSON.stringify(input)},
+    ]}))
+    const source = createSource(nested("edit", {file_path: "a.ts", old_string: "a", new_string: "b"}))
+    connectFlow(slots, {groupSource, nodeSources: new Map([["t1", source]])})
+    const calls = []
+    const {latest, stop} = startWatcher(slots, {
+        liveDiff: () => false,
+        countDiff: hunks => {
+            calls.push(hunks)
+            return {added: hunks.length, removed: 1}
+        },
+    })
+    assert.equal(latest().kind, "file")
+    assert.deepEqual([latest().added, latest().removed], [1, 1])
+    assert.deepEqual(calls[0], [{path: "a.ts", oldText: "a", newText: "b"}])
+    const input = ["*** Begin Patch", "*** Update File: b.ts", "@@", "-before", "+after",
+        "*** Add File: c.ts", "+line", "*** End Patch"].join("\n")
+    source.set(nested("apply_patch", {input}))
+    assert.equal(latest().text, "正在修改 b.ts · c.ts")
+    assert.deepEqual([latest().added, latest().removed], [2, 1])
+    assert.deepEqual(calls[1], [
+        {path: "b.ts", oldText: "before\n", newText: "after\n"},
+        {path: "c.ts", oldText: null, newText: "line\n"},
+    ])
+    source.set(nested("edit", {file_path: "d.ts", old_string: "a", new_string: "b", replace_all: true}))
+    assert.equal(latest().text, "正在编辑 d.ts")
+    assert.equal(calls.length, 2)
+    assert.deepEqual([latest().added, latest().removed], [undefined, undefined])
+    source.set(nested("bash", {}))
+    assert.equal(latest().kind, "tool")
+    assert.deepEqual([latest().added, latest().removed], [undefined, undefined])
+    stop()
+})
+
+test("准备态内容先于路径也能显示行数，补丁只读已确认的文件头", () => {
+    const slots = createSlots()
+    const groupSource = createSource(groupSnapshot([toolMember("t1")]))
+    const preparing = (name, args) => toolNode("t1", runningRoot(name, args, {phase: "preparing"}))
+    const source = createSource(preparing("write", makeArgs({content: "a\nb\n"}).args))
+    connectFlow(slots, {groupSource, nodeSources: new Map([["t1", source]])})
+    const {latest, stop} = startWatcher(slots)
+    assert.equal(latest().text, "正在写入文件")
+    assert.deepEqual([latest().added, latest().removed], [2, 0])
+    const {state, args} = makeArgs({input: "*** Begin Patch\n*** Update File: a."})
+    source.set(preparing("apply_patch", args))
+    assert.equal(latest().text, "正在编辑文件")
+    assert.equal(latest().added, undefined)
+    state.values.input += "ts\n@@\n-old\n+new"
+    source.set(preparing("apply_patch", args))
+    assert.equal(latest().text, "正在修改 a.ts")
+    assert.deepEqual([latest().added, latest().removed], [1, 1])
     stop()
 })
 

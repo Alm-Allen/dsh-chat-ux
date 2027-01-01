@@ -30,7 +30,18 @@ export function formatCompactElapsed(elapsedMs: number, chinese: boolean): strin
     return chinese ? `${seconds}秒` : `${seconds}s`
 }
 
+// 原生轮次耗时按钮在主文档，运行时和分段标题在投影层，两者共用思考行的字号。
+const HEADER_TYPE = `
+  font-size: max(11px, calc(var(--dsh-content-font-size, 14px) - 2px));
+  color: var(--dsw-alias-label-primary, inherit);
+`
+
 export const COMPACT_SHELL_CSS = `
+html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [slot^="dsh-title-"] button[data-turn-process] {
+  ${HEADER_TYPE}
+  border-bottom: none;
+}
+
 /* 只有成功接上轮次头后才把底部状态让给它，保留宿主的无障碍播报。 */
 html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [data-chat-running] {
   position: absolute !important;
@@ -84,18 +95,18 @@ section { display: contents; }
   min-width: 0;
   gap: 6px;
   margin: 16px 0 0;
-  padding: 0;
+  box-sizing: border-box;
+  min-height: 33px;
+  padding: 4px 0;
   border: 0;
   background: none;
-  color: var(--dsw-alias-label-tertiary);
   font: inherit;
-  font-size: var(--dsh-content-font-size, 14px);
+  ${HEADER_TYPE}
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
   cursor: pointer;
   text-align: left;
   user-select: none;
 }
-[data-chat-ux-compact-head]:is(:hover,:focus-visible) { color: var(--dsw-alias-label-secondary); }
 [data-chat-ux-compact-head]::after {
   content: "";
   flex: none;
@@ -119,10 +130,8 @@ section { display: contents; }
   padding-left: 8px;
   color: inherit;
   font-family: var(--ds-font-family-code);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  opacity: 0.72;
   white-space: nowrap;
 }
 [data-chat-ux-compact-body] {
@@ -135,6 +144,20 @@ section { display: contents; }
   overflow-anchor: none;
 }
 [data-chat-ux-compact-body][hidden="until-found"] { height: 0; overflow: clip; }
+/* 阴影贴在滚动区上沿，不占内容高度；空段自然裁掉，折叠时不留痕。 */
+[data-chat-ux-compact-body]:not([hidden])::before {
+  content: "";
+  display: block;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 0;
+  pointer-events: none;
+  box-shadow: 0 0 8px 1px rgb(0 0 0 / 22%);
+}
+:host-context(body[data-ds-dark-theme]) [data-chat-ux-compact-body]:not([hidden])::before {
+  box-shadow: 0 0 8px 1px rgb(0 0 0 / 48%);
+}
 [data-chat-ux-compact-body] > div { display: flex; flex-direction: column; min-width: 0; }
 slot::slotted([slot^="dsh-body-"]) { flex: none; min-width: 0; }
 

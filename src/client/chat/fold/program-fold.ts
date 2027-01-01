@@ -17,6 +17,7 @@ import {
     PROGRAM_DONE_STATE,
     RUNNING_STATE,
 } from "../../dom-contract"
+import {COMPACT_MODE_EVENT, isInsideCompact} from "../compact/compact-styles"
 import {isFoldGlideBusy} from "./fold-glide"
 import {beginProgrammaticToggle, endProgrammaticToggle, isProgrammaticToggle} from "./programmatic-toggle"
 
@@ -38,17 +39,24 @@ export function installProgramFold(): {
     const touchedPhaseMap = new WeakMap<Element, string>()
     // 某个程序行最后一次被尝试切换时处在哪个阶段，所以没引起变化的点击不会被反复重试。
     // 到达目标状态时会清掉，useDisclosure 被 reset 之后同一阶段仍能再展开
-    const attemptedPhaseMap = new WeakMap<Element, string>()
+    let attemptedPhaseMap = new WeakMap<Element, string>()
     // 这一行本次跑过 running；只有这样的行跑完后才自动收起
-    const seenRunning = new WeakSet<Element>()
+    let seenRunning = new WeakSet<Element>()
     // 等 fold-glide 空闲再逐行处理的程序行；同一个行重复进来只留一份
     const queuedPrograms = new Set<HTMLElement>()
     // 排上的下一轮 drain
     let drainTimer: number | null = null
     let disposed = false
+    let compact = false
+
+    function clearQueue(): void {
+        if (drainTimer !== null) window.clearTimeout(drainTimer)
+        drainTimer = null
+        queuedPrograms.clear()
+    }
 
     function scheduleDrain(delay: number): void {
-        if (disposed || drainTimer !== null) return
+        if (disposed || compact || drainTimer !== null) return
         drainTimer = window.setTimeout(() => {
             drainTimer = null
             drain()
@@ -58,7 +66,7 @@ export function installProgramFold(): {
     // 一次只点一行：点击后 fold-glide 要么在等 React 挂展开体，要么在跑高度动画，
     // 等它空闲再处理下一行，避免第二个点击取消第一个 intent 或被 shutting 吞掉
     function drain(): void {
-        if (disposed) return
+        if (disposed || compact) return
         if (isFoldGlideBusy()) {
             scheduleDrain(DRAIN_POLL_MS)
             return
@@ -117,6 +125,7 @@ export function installProgramFold(): {
 
     // 把给到的这些程序行排进队列；真正的点击由 drain 一行一行做
     const syncPrograms = (programs: Iterable<HTMLElement>): void => {
+        if (compact) return
         for (const program of programs) {
             if (!program.isConnected) continue
             const phase = program.getAttribute("data-state") ?? ""
@@ -142,18 +151,28 @@ export function installProgramFold(): {
         }
     }
 
+    // 简洁档只保留手动选择。取消已排队的点击，切回时也不补收在简洁档结束的程序。
+    const syncMode = (): void => {
+        compact = isInsideCompact(document.documentElement)
+        if (compact) {
+            clearQueue()
+            attemptedPhaseMap = new WeakMap()
+            seenRunning = new WeakSet()
+            return
+        }
+        syncPrograms(document.querySelectorAll<HTMLElement>(PROGRAM_CALL_SELECTOR))
+    }
     document.addEventListener("click", rememberReaderTouched, true)
     document.addEventListener("keydown", rememberReaderTouched, true)
-    // 装好之后先全量收敛一遍：页面里躺着的那些程序行也要归位
-    syncPrograms(document.querySelectorAll<HTMLElement>(PROGRAM_CALL_SELECTOR))
+    document.addEventListener(COMPACT_MODE_EVENT, syncMode)
+    syncMode()
 
     return {
         sync: syncPrograms,
         dispose: () => {
             disposed = true
-            if (drainTimer !== null) window.clearTimeout(drainTimer)
-            drainTimer = null
-            queuedPrograms.clear()
+            clearQueue()
+            document.removeEventListener(COMPACT_MODE_EVENT, syncMode)
             document.removeEventListener("click", rememberReaderTouched, true)
             document.removeEventListener("keydown", rememberReaderTouched, true)
         },

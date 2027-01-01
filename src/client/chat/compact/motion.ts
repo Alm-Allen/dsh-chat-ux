@@ -158,6 +158,7 @@ export function mountCompactMotion(
         if (slide) {
             const ghostElement = doc.createElement("span")
             ghostElement.setAttribute(COMPACT_ATTRIBUTE.ghost, "")
+            ghostElement.toggleAttribute(COMPACT_ATTRIBUTE.thinking, content.hasAttribute(COMPACT_ATTRIBUTE.thinking))
             ghostElement.setAttribute("aria-hidden", "true")
             ghostElement.style.transform = track.style.transform === "" ? "translateX(0px)" : track.style.transform
             ghostElement.textContent = baseText.data
@@ -179,13 +180,10 @@ export function mountCompactMotion(
 
     const update = ({text, lineKey, kind, added, removed}: ActivityFrame): void => {
         if (disposed) return
-        line.toggleAttribute(COMPACT_ATTRIBUTE.thinking, kind === "thinking")
         const nextText = normalizeSingleLine(text)
         const countsChanged = syncCounts(added, removed)
-        if (currentLineKey !== lineKey) {
-            changeLine(nextText, lineKey)
-            return
-        }
+        if (currentLineKey !== lineKey) changeLine(nextText, lineKey)
+        content.toggleAttribute(COMPACT_ATTRIBUTE.thinking, kind === "thinking")
         if (nextText === displayedText) {
             if (countsChanged && !lineResizeObserver) measureLine()
             return

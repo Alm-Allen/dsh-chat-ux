@@ -22,7 +22,11 @@ export interface WhaleMotionFrame {
 
 // 加载器只提供单文件客户端。此函数会原样交给 Worker，不能捕获模块变量或外部依赖。
 export function createWhaleRenderer() {
-    const ICON_SIZE_PX = 20
+    // 保持原始点位和轨迹的坐标系不变，图集与静帧均按显示尺寸的两倍采样。
+    const MODEL_SIZE = 20
+    const ICON_SIZE_PX = MODEL_SIZE * 1.25
+    const CELL_SIZE = ICON_SIZE_PX * 2
+    const RASTER_SCALE = CELL_SIZE / MODEL_SIZE
     const ICON_CYCLE_MS = 8000
     const ICON_COLUMNS = 24
     const ICON_ROWS = 20
@@ -65,7 +69,7 @@ export function createWhaleRenderer() {
     ])
 
     function createWhaleParticleModel(): WhaleParticleModel {
-        const size = ICON_SIZE_PX
+        const size = MODEL_SIZE
         const count = ICON_PARTICLE_COUNT
         const targetCount = targets.length
         const sphereX = new Float32Array(count)
@@ -177,22 +181,20 @@ export function createWhaleRenderer() {
     }
 
     async function renderAtlas(): Promise<Blob> {
-        // 固定两倍采样，整张 960 × 800，避免高 DPI 窗口放大图集的内存开销。
-        const cell = ICON_SIZE_PX * 2
-        const canvas = new OffscreenCanvas(ICON_COLUMNS * cell, ICON_ROWS * cell)
+        const canvas = new OffscreenCanvas(ICON_COLUMNS * CELL_SIZE, ICON_ROWS * CELL_SIZE)
         const context = canvas.getContext("2d")
         if (!context) throw new Error("2D canvas unavailable")
         const model = createWhaleParticleModel()
         const frames = ICON_COLUMNS * ICON_ROWS
         for (let i = 0; i < frames; i++) {
-            context.setTransform(2, 0, 0, 2, (i % ICON_COLUMNS) * cell, Math.floor(i / ICON_COLUMNS) * cell)
+            context.setTransform(RASTER_SCALE, 0, 0, RASTER_SCALE, (i % ICON_COLUMNS) * CELL_SIZE, Math.floor(i / ICON_COLUMNS) * CELL_SIZE)
             drawWhaleFrame(context, model, i * ICON_CYCLE_MS / frames)
         }
         return canvas.convertToBlob()
     }
 
     return {
-        ICON_SIZE_PX, ICON_CYCLE_MS, ICON_COLUMNS, ICON_ROWS, ICON_PARTICLE_COUNT,
+        ICON_SIZE_PX, CELL_SIZE, RASTER_SCALE, ICON_CYCLE_MS, ICON_COLUMNS, ICON_ROWS, ICON_PARTICLE_COUNT,
         ICON_SPHERE_END_MS, ICON_WHALE_IN_END_MS, ICON_HOLD_END_MS, ICON_WHALE_OUT_END_MS,
         createWhaleParticleModel, resolveWhaleMotion, drawWhaleFrame, renderAtlas,
     }

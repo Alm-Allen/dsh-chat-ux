@@ -38,8 +38,8 @@ export const COMPACT_MOTION_CSS = `
   contain: paint;
   display: block;
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: ${whale.ICON_SIZE_PX}px;
+  height: ${whale.ICON_SIZE_PX}px;
   margin-inline-end: 8px;
 }
 
@@ -84,7 +84,6 @@ export const COMPACT_MOTION_CSS = `
 
 /* 文字只占剩余宽度，单行裁切，不把组头撑宽；颜色使用宿主正文令牌，浅深两套都保持足够对比度 */
 [${A.line}] {
-  --dsh-chat-ux-compact-text: var(--dsw-alias-label-secondary, #505968);
   position: relative;
   display: block;
   flex: 1 1 0%;
@@ -92,17 +91,11 @@ export const COMPACT_MOTION_CSS = `
   max-width: 100%;
   overflow: hidden;
   white-space: nowrap;
-  color: var(--dsh-chat-ux-compact-text);
   -webkit-font-smoothing: antialiased;
 }
 
-:host-context(body[data-ds-dark-theme]) [${A.line}] {
-  --dsh-chat-ux-compact-text: var(--dsw-alias-label-secondary, #b8c1cf);
-}
-
 /* 思考退到辅助文字层级，不改变文件名、工具提示、计时或回复正文。 */
-[${A.line}][${A.thinking}] {
-  font-size: max(11px, calc(var(--dsh-content-font-size, 14px) - 2px));
+[${A.thinking}] {
   font-weight: 400;
   color: var(--dsw-alias-label-tertiary, #80838b);
 }
@@ -156,7 +149,6 @@ export const COMPACT_MOTION_CSS = `
   margin-inline-start: 8px;
   white-space: nowrap;
   font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px);
   font-variant-numeric: tabular-nums;
 }
 

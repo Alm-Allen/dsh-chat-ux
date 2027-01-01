@@ -1,5 +1,6 @@
+import type {diffTotals} from "@deepseek-ai/dsh-client-ui-primitives"
 import type {NativeSlots} from "../native-entry"
-import {MAX_INTENT_LENGTH, readFileIntent, type FileIntent} from "./file-intent"
+import {MAX_INTENT_LENGTH, readFileCall, readFileIntent, type FileIntent} from "./file-intent"
 import type {TurnInfo} from "./turn-plan"
 
 export interface ActivityFrame {
@@ -53,6 +54,7 @@ export function watchActivity(
     chinese: boolean,
     liveDiff: () => boolean,
     emit: (frame: ActivityFrame) => void,
+    countDiff: typeof diffTotals,
 ): () => void {
     let disposed = false
     let busy = false
@@ -261,12 +263,17 @@ export function watchActivity(
             const name = normalizeInline(stringValue(block.name))
             const callId = stringValue(block.callId)
             const args = recordOf(block.args)
-            if (name === "run_code" && stringValue(block.phase) === "preparing") {
+            const preparing = block.phase === "preparing"
+            if (name === "write" || name === "edit" || name === "apply_patch") {
+                const intent = readFileCall(name, block, !preparing || liveDiffOn(liveDiff), countDiff)
+                return finalizeDraft(buildFileDraft(intent, callId || runningTool.memberKey, onlyThinking, startTime))
+            }
+            if (name === "run_code" && preparing) {
                 const code = args && argTextPrefix(args, "code", MAX_INTENT_LENGTH + 1)
                 const intent = code ? readFileIntent(code) : null
                 if (intent) {
-                    const draft = buildFileDraft(intent, callId || runningTool.memberKey, onlyThinking, startTime)
-                    if (draft) return finalizeDraft(draft)
+                    const preview = liveDiffOn(liveDiff) ? intent : {tool: intent.tool, path: intent.path}
+                    return finalizeDraft(buildFileDraft(preview, callId || runningTool.memberKey, onlyThinking, startTime))
                 }
             }
             const activity = toolActivity(name)
@@ -322,14 +329,10 @@ export function watchActivity(
         identity: string,
         onlyThinking: boolean,
         startTime: number | undefined,
-    ): FrameDraft | undefined {
-        const {tool} = intent
+    ): FrameDraft {
+        const {tool, added, removed} = intent
         const path = normalizeInline(intent.path)
-        if (path === "") return undefined
-        const text = formatFileText(fileIntentVerb(tool, chinese), path)
-        const showCounts = liveDiffOn(liveDiff)
-        const added = showCounts ? intent.added : undefined
-        const removed = showCounts ? intent.removed : undefined
+        const text = path ? formatFileText(fileIntentVerb(tool, chinese), path) : toolLabel(toolActivity(tool), chinese)
         return {
             kind: "file",
             text,

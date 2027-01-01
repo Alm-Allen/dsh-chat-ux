@@ -108,7 +108,10 @@ test("背鳍前后和左尾瓣内外都有细点，分叉留空，点之间不�
 
 test("球面保留原有的明暗两层，亮点优先对应鲸鱼落点", () => {
     const model = createWhaleParticleModel()
-    assert.equal(model.size, ICON_SIZE_PX)
+    assert.equal(model.size, 20)
+    assert.equal(ICON_SIZE_PX, model.size * 1.25)
+    assert.equal(whale.CELL_SIZE, model.size * whale.RASTER_SCALE)
+    assert.equal(whale.CELL_SIZE, 2 * ICON_SIZE_PX)
     assert.equal(model.count, ICON_PARTICLE_COUNT)
     assert.equal(model.targetCount, 42)
     const sphere = drawAt(model, 0)
@@ -122,7 +125,7 @@ test("球面保留原有的明暗两层，亮点优先对应鲸鱼落点", () =>
 })
 
 test("八秒循环依次经过球面、聚合、停驻、散开，并在首尾连续", () => {
-    assert.equal(ICON_SIZE_PX, 20)
+    assert.equal(ICON_SIZE_PX, 25)
     assert.equal(ICON_CYCLE_MS, 8000)
     assert.equal(ICON_COLUMNS * ICON_ROWS, ICON_CYCLE_MS * 60 / 1000)
     assert.deepEqual(resolveWhaleMotion(0), {sphereAngle: 0, phase: "sphere", phaseProgress: 0})
@@ -224,8 +227,8 @@ test("全周期每一帧都由粒子组成，聚合、停驻、散开和循环�
             assert.ok(Math.abs(alpha - prevAlpha) < 0.03, `亮度突变：${frame}/${index}`)
             const dot = current.arcs[index]
             if (!dot) continue
-            assert.ok(dot.radius <= 0.69 && dot.x > dot.radius && dot.x < ICON_SIZE_PX - dot.radius)
-            assert.ok(dot.y > dot.radius && dot.y < ICON_SIZE_PX - dot.radius)
+            assert.ok(dot.radius <= 0.69 && dot.x > dot.radius && dot.x < model.size - dot.radius)
+            assert.ok(dot.y > dot.radius && dot.y < model.size - dot.radius)
             const prev = last.arcs[index]
             if (!prev) continue
             assert.ok(Math.hypot(prev.x - dot.x, prev.y - dot.y) < 0.5, `粒子位置突变：${frame}/${index}`)
@@ -242,9 +245,9 @@ test("两轴分步位移共享八秒周期，滚出视口可暂停，思考行�
     assert.ok(COMPACT_MOTION_CSS.includes("animation-play-state: paused"))
     assert.ok(COMPACT_MOTION_CSS.includes("translate3d(-100%, 0, 0)"))
     assert.ok(COMPACT_MOTION_CSS.includes("translate3d(0, -100%, 0)"))
-    assert.ok(COMPACT_MOTION_CSS.includes(`[${COMPACT_ATTRIBUTE.line}][${COMPACT_ATTRIBUTE.thinking}]`))
+    assert.ok(COMPACT_MOTION_CSS.includes(`[${COMPACT_ATTRIBUTE.thinking}]`))
     assert.ok(COMPACT_MOTION_CSS.includes("--dsw-alias-label-tertiary"))
-    assert.ok(COMPACT_MOTION_CSS.includes("var(--dsh-content-font-size, 14px) - 2px"))
+    assert.doesNotMatch(COMPACT_MOTION_CSS, /font-size:|--dsw-alias-label-secondary/)
     assert.doesNotMatch(COMPACT_MOTION_CSS, /opacity:|compact-chunk|background-position/)
 })
 
@@ -255,8 +258,8 @@ test("单行动效样式只在溢出时遮罩，并保留最新字清晰区与�
     assert.ok(COMPACT_MOTION_CSS.includes("overflow: hidden"))
     assert.ok(COMPACT_MOTION_CSS.includes("min-width: 0"))
     assert.ok(COMPACT_MOTION_CSS.includes("flex: 1 1 0%"))
-    assert.ok(COMPACT_MOTION_CSS.includes("width: 20px"))
-    assert.ok(COMPACT_MOTION_CSS.includes("height: 20px"))
+    assert.ok(COMPACT_MOTION_CSS.includes(`width: ${ICON_SIZE_PX}px`))
+    assert.ok(COMPACT_MOTION_CSS.includes(`height: ${ICON_SIZE_PX}px`))
     assert.ok(COMPACT_MOTION_CSS.includes("transition: transform 180ms"))
     assert.ok(COMPACT_MOTION_CSS.includes("translateX(0px)"))
     assert.ok(COMPACT_LINE_TAIL_CLEARANCE_PX > COMPACT_LINE_FADE_PX)
