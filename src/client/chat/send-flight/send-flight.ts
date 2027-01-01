@@ -13,9 +13,13 @@ import {motion} from "../motion/scheduler"
 import {CHAT_FLOW_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_INPUT_SELECTOR, SUBMISSION_ECHO_SELECTOR} from '../../dom-contract'
 import {alphaOf, FLIGHT_MS, mountGhost, mountSlab, snapshotComposer, snapshotSlab} from './send-morph'
 import type {HoldFrame, Morph} from './send-morph'
+import {isComposerSubmitButton, isComposerSubmitEnter} from './submit-gesture'
 
 /** 挂在回显行上的标记：有它，那一行就先藏着。规则在 `send-flight-styles.ts`，两边必须一字不差。 */
 export const FLYING_ATTRIBUTE = 'data-chat-ux-send-flight'
+
+/** dsh 0.4.1-alpha.2 的展开输入框标记：在时普通 Enter 只换行。 */
+const COMPOSER_EXPANDED_ATTRIBUTE = 'data-composer-expanded'
 
 /**
  * 替身挂上之后等回显的上限（毫秒）。
@@ -251,18 +255,27 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
     }
 
     /**
-     * 提交的两条手动路径：回车，和点输入卡片里的按钮。两个都早于 React 清空草稿，所以起点量得到。
-     * 点了没提交也不亏——没有回显就没有动画。
+     * 提交的两条手动路径：输入框里按 Enter，和点主发送按钮。两个都早于 React 清空草稿，所以起点量得到。
+     * 按键按 dsh 的规则区分：展开态普通 Enter 换行、Ctrl/Cmd+Enter 发送，收起态两种 Enter 都发送；
+     * 非输入框焦点、IME、长按重复和展开开关都不碰快照。是不是真提交仍看回显。
      */
     const onKeyDown = (event: KeyboardEvent): void => {
-        if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return
-        if (event.isComposing) return
+        if (!(event.target instanceof Element)) return
+        const input = event.target.closest(COMPOSER_INPUT_SELECTOR)
+        if (input === null) return
+        const card = input.closest(COMPOSER_CARD_SELECTOR)
+        if (card === null) return
+        if (!isComposerSubmitEnter(event, card.hasAttribute(COMPOSER_EXPANDED_ATTRIBUTE))) return
         captureOrigin()
     }
 
     const onClick = (event: MouseEvent): void => {
         if (!(event.target instanceof Element)) return
-        if (event.target.closest(COMPOSER_CARD_SELECTOR) === null) return
+        const card = event.target.closest(COMPOSER_CARD_SELECTOR)
+        if (card === null) return
+        const button = event.target.closest("button")
+        if (button === null || button.closest(COMPOSER_CARD_SELECTOR) !== card) return
+        if (!isComposerSubmitButton(button)) return
         captureOrigin()
     }
 
@@ -361,7 +374,8 @@ function lastUserRow(): HTMLElement | null {
  *
  * 不能认死层数：回显行自己就是气泡那一行（`data-submission-echo` 挂在 `.userRow` 上），而正式行
  * 外面还套着一层流块容器——两边的深度差一层。所以从这一行往下按层找，谁先画了底色就是谁；附件行
- * 与引用摘要都没有底色，会被跳过。
+ * 与引用摘要都没有底色，会被跳过。0.4.1-alpha.2 的 fit 气泡把底色挪进内层，透明外层同样跳过，
+ * 落在真正画了底色的那块上。
  */
 function findBubble(row: HTMLElement): HTMLElement | null {
     const queue: Element[] = Array.from(row.children)

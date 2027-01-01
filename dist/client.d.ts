@@ -15,7 +15,7 @@ import type { Context as ClientContext } from "@deepseek-ai/cordis";
  * 后者由 @deepseek-ai/dsh-client-ui-settings 提供，而它自己声明了 remote 与 remote.settings，
  * 所以这一半不用再直接依赖那两个服务
  *
- * locale 服务刻意不在其中：卡片通过 ctx.reflect 读它，而没有 locale 插件时 reflect 返回 undefined、不抛错，
+ * locale 服务刻意不在其中：卡片通过 ctx.get 读它，而没有 locale 插件时读回 undefined、不抛错，
  * 所以没有它的部署照样能得到一张能用的卡片
  */
 export declare const inject: string[];

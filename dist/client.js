@@ -70,7 +70,7 @@ const timeline_section_1 = require("./chat/timeline/timeline-section");
  * 后者由 @deepseek-ai/dsh-client-ui-settings 提供，而它自己声明了 remote 与 remote.settings，
  * 所以这一半不用再直接依赖那两个服务
  *
- * locale 服务刻意不在其中：卡片通过 ctx.reflect 读它，而没有 locale 插件时 reflect 返回 undefined、不抛错，
+ * locale 服务刻意不在其中：卡片通过 ctx.get 读它，而没有 locale 插件时读回 undefined、不抛错，
  * 所以没有它的部署照样能得到一张能用的卡片
  */
 exports.inject = ["slots", "configForms"];
@@ -220,8 +220,8 @@ function apply(ctx) {
     (0, cache_hit_pill_1.installCacheHitPill)(services.slots, services.configForms);
     // 上下文占用按 token 绝对量着色，但 dsh 只把百分比放在 DOM 里；补一个不显示的会话座位读 contextPressure
     (0, context_pressure_probe_1.installContextPressureProbe)(services.slots);
-    (0, timeline_section_1.installTimelineSection)(services.slots, services.configForms, () => services.reflect.get("locale"));
-    (0, report_section_1.installReportSection)(services.slots, () => services.reflect.get("sidebarRight"), () => services.reflect.get("locale")?.getSnapshot().active ?? navigator.language);
+    (0, timeline_section_1.installTimelineSection)(services.slots, services.configForms, () => ctx.get("locale"));
+    (0, report_section_1.installReportSection)(services.slots, () => ctx.get("sidebarRight"), () => ctx.get("locale")?.getSnapshot().active ?? navigator.language);
     (0, team_toggle_1.installTeamToggle)(services.slots);
     ctx.effect(() => {
         syncContextMeter();
@@ -236,7 +236,7 @@ function apply(ctx) {
         name: "plugins.bundle.config",
         key: PACKAGE_NAME,
         inject: () => {
-            const locale = services.reflect.get("locale");
+            const locale = ctx.get("locale");
             return { scope, locale: locale == null ? undefined : locale };
         },
     }, settings_card_1.ChatUxConfigCard));
@@ -5408,8 +5408,11 @@ exports.installSendFlight = installSendFlight;
 const scheduler_1 = require("../motion/scheduler");
 const dom_contract_1 = require("../../dom-contract");
 const send_morph_1 = require("./send-morph");
+const submit_gesture_1 = require("./submit-gesture");
 /** 挂在回显行上的标记：有它，那一行就先藏着。规则在 `send-flight-styles.ts`，两边必须一字不差。 */
 exports.FLYING_ATTRIBUTE = 'data-chat-ux-send-flight';
+/** dsh 0.4.1-alpha.2 的展开输入框标记：在时普通 Enter 只换行。 */
+const COMPOSER_EXPANDED_ATTRIBUTE = 'data-composer-expanded';
 /**
  * 替身挂上之后等回显的上限（毫秒）。
  *
@@ -5641,20 +5644,33 @@ function installSendFlight(readEnabled) {
         echoWatcher.observe(document.body, { childList: true, subtree: true });
     };
     /**
-     * 提交的两条手动路径：回车，和点输入卡片里的按钮。两个都早于 React 清空草稿，所以起点量得到。
-     * 点了没提交也不亏——没有回显就没有动画。
+     * 提交的两条手动路径：输入框里按 Enter，和点主发送按钮。两个都早于 React 清空草稿，所以起点量得到。
+     * 按键按 dsh 的规则区分：展开态普通 Enter 换行、Ctrl/Cmd+Enter 发送，收起态两种 Enter 都发送；
+     * 非输入框焦点、IME、长按重复和展开开关都不碰快照。是不是真提交仍看回显。
      */
     const onKeyDown = (event) => {
-        if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey)
+        if (!(event.target instanceof Element))
             return;
-        if (event.isComposing)
+        const input = event.target.closest(dom_contract_1.COMPOSER_INPUT_SELECTOR);
+        if (input === null)
+            return;
+        const card = input.closest(dom_contract_1.COMPOSER_CARD_SELECTOR);
+        if (card === null)
+            return;
+        if (!(0, submit_gesture_1.isComposerSubmitEnter)(event, card.hasAttribute(COMPOSER_EXPANDED_ATTRIBUTE)))
             return;
         captureOrigin();
     };
     const onClick = (event) => {
         if (!(event.target instanceof Element))
             return;
-        if (event.target.closest(dom_contract_1.COMPOSER_CARD_SELECTOR) === null)
+        const card = event.target.closest(dom_contract_1.COMPOSER_CARD_SELECTOR);
+        if (card === null)
+            return;
+        const button = event.target.closest("button");
+        if (button === null || button.closest(dom_contract_1.COMPOSER_CARD_SELECTOR) !== card)
+            return;
+        if (!(0, submit_gesture_1.isComposerSubmitButton)(button))
             return;
         captureOrigin();
     };
@@ -5732,7 +5748,8 @@ function lastUserRow() {
  *
  * 不能认死层数：回显行自己就是气泡那一行（`data-submission-echo` 挂在 `.userRow` 上），而正式行
  * 外面还套着一层流块容器——两边的深度差一层。所以从这一行往下按层找，谁先画了底色就是谁；附件行
- * 与引用摘要都没有底色，会被跳过。
+ * 与引用摘要都没有底色，会被跳过。0.4.1-alpha.2 的 fit 气泡把底色挪进内层，透明外层同样跳过，
+ * 落在真正画了底色的那块上。
  */
 function findBubble(row) {
     const queue = Array.from(row.children);
@@ -7200,6 +7217,45 @@ function colorParts(color) {
     if (parts.length < 3 || parts.some(part => !Number.isFinite(part)))
         return null;
     return parts;
+}
+    };
+
+    __registry["chat/send-flight/submit-gesture.js"] = function (module, exports, require) {
+"use strict";
+/**
+ * 发送气泡的提交手势判定。
+ *
+ * dsh 0.4.1-alpha.2 的展开输入框里普通 Enter 只换行，Ctrl/Cmd+Enter 才发送；收起时两种 Enter 都发送。
+ * 只有真正会走 dsh 提交的按键和发送按钮才该抓发送气泡的起点：IME、长按重复、修饰键组合和按钮焦点都要排除。
+ * 这里只判断候选，是否真的提交仍由 send-flight 的回显观察确认。
+ */
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.isComposerSubmitEnter = isComposerSubmitEnter;
+exports.isComposerSubmitButton = isComposerSubmitButton;
+// 普通 Enter 在收起态发送、展开态换行；Ctrl/Cmd+Enter 在两种状态下都发送。
+// 带 Alt、AltGraph、Ctrl 与 Cmd 同按或 Shift 的 Enter 交给应用快捷键，不在这里抓快照。
+function isComposerSubmitEnter(event, expanded) {
+    if (event.key !== "Enter")
+        return false;
+    if (event.isComposing === true || event.keyCode === 229)
+        return false;
+    if (event.repeat === true)
+        return false;
+    if (event.altKey === true || event.getModifierState?.("AltGraph") === true)
+        return false;
+    if (event.shiftKey === true)
+        return false;
+    if (event.ctrlKey === true && event.metaKey === true)
+        return false;
+    if (event.ctrlKey === true || event.metaKey === true)
+        return true;
+    return !expanded;
+}
+// dsh 的主发送按钮始终带 aria-busy（未发送时为 "false"），展开按钮、命令菜单等按钮都没有。
+function isComposerSubmitButton(button) {
+    if (button === null || button.disabled === true)
+        return false;
+    return button.getAttribute("aria-busy") !== null;
 }
     };
 

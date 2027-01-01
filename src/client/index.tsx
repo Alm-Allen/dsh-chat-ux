@@ -43,7 +43,7 @@ import {installTimelineSection} from "./chat/timeline/timeline-section"
  * 后者由 @deepseek-ai/dsh-client-ui-settings 提供，而它自己声明了 remote 与 remote.settings，
  * 所以这一半不用再直接依赖那两个服务
  *
- * locale 服务刻意不在其中：卡片通过 ctx.reflect 读它，而没有 locale 插件时 reflect 返回 undefined、不抛错，
+ * locale 服务刻意不在其中：卡片通过 ctx.get 读它，而没有 locale 插件时读回 undefined、不抛错，
  * 所以没有它的部署照样能得到一张能用的卡片
  */
 export const inject: string[] = ["slots", "configForms"]
@@ -209,9 +209,9 @@ export function apply(ctx: ClientContext): void {
     installCacheHitPill(services.slots, services.configForms)
     // 上下文占用按 token 绝对量着色，但 dsh 只把百分比放在 DOM 里；补一个不显示的会话座位读 contextPressure
     installContextPressureProbe(services.slots)
-    installTimelineSection(services.slots, services.configForms, () => services.reflect.get("locale") as LocaleLike | undefined)
-    installReportSection(services.slots, () => services.reflect.get("sidebarRight") as TimelineSidebar | undefined,
-        () => (services.reflect.get("locale") as LocaleLike | undefined)?.getSnapshot().active ?? navigator.language)
+    installTimelineSection(services.slots, services.configForms, () => ctx.get("locale") as LocaleLike | undefined)
+    installReportSection(services.slots, () => ctx.get("sidebarRight") as TimelineSidebar | undefined,
+        () => (ctx.get("locale") as LocaleLike | undefined)?.getSnapshot().active ?? navigator.language)
     installTeamToggle(services.slots)
 
     ctx.effect(
@@ -233,7 +233,7 @@ export function apply(ctx: ClientContext): void {
                 name: "plugins.bundle.config",
                 key: PACKAGE_NAME,
                 inject: () => {
-                    const locale = services.reflect.get("locale")
+                    const locale = ctx.get("locale")
                     return {scope, locale: locale == null ? undefined : locale as LocaleLike}
                 },
             },
@@ -276,7 +276,6 @@ interface ConfigFormsService {
 interface ClientServices {
     slots: NativeSlots
     configForms: ConfigFormsService
-    reflect: { get(name: string): unknown }
 }
 
 /**

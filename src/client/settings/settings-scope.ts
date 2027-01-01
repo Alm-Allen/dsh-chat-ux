@@ -87,7 +87,7 @@ export interface ConfigForm<T = ChatUxSection> {
 
 }
 
-// locale 服务通过 ctx.reflect 读，而不是声明成依赖：没有它的部署里卡片退化成按浏览器语言显示，而不是不挂载
+// locale 服务通过 ctx.get 读，而不是声明成依赖：没有它的部署里卡片退化成按浏览器语言显示，而不是不挂载
 export interface LocaleLike {
     getSnapshot(): { active?: string | null | undefined }
 
