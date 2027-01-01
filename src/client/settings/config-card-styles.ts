@@ -24,7 +24,6 @@ export const CARD_CLASS = {
     badges: "dsh-chat-ux-card-badges",
     reset: "dsh-chat-ux-card-reset",
     hint: "dsh-chat-ux-card-hint",
-    failed: "dsh-chat-ux-card-failed",
     segment: "dsh-chat-ux-card-segment",
 } as const
 
@@ -173,13 +172,6 @@ export const CARD_CSS = `/* dsh-chat-ux —— 插件配置卡片 */
 .${CARD_CLASS.hint} {
   margin: 0;
   color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.${CARD_CLASS.failed} {
-  margin: 0;
-  color: var(--dsw-alias-state-error-primary);
   font-size: 12px;
   line-height: 18px;
 }

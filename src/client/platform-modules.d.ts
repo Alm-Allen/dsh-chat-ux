@@ -11,6 +11,9 @@
 declare module "@deepseek-ai/dsh-client-ui-primitives" {
     import type {ReactElement, ReactNode} from "react"
 
+    export function Toast(props: {text: string; icon?: ReactNode; onDone: () => void}): ReactElement
+    export function IconWarningOutlineRegular(props: {size?: number}): ReactElement
+
     // 只读胶囊徽标。neutral 是低饱和的那一套
     export function Tag(props: {
         tone?: "outline" | "solid" | "neutral" | "quiet" | "success" | "info" | "warning" | "danger"

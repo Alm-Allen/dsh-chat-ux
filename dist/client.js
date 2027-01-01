@@ -305,6 +305,7 @@ function installCaretMotion(readMotionMode) {
     const motionScope = scheduler_1.motion.createScope("caret", "interaction");
     // 这一帧里来过一次输入。move 档靠它把打字和显式移动分开
     let typedThisFrame = false;
+    let snapThisFrame = false;
     // 减少动效偏好。开着时位移过渡整条被样式表停掉，也就没有合成层要提
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     // 上一次移动插入符的是 End 键
@@ -314,19 +315,36 @@ function installCaretMotion(readMotionMode) {
     // 排一帧同步。同一帧里来多少次触发都只跑一次
     const flushCaret = () => {
         const typing = typedThisFrame;
+        const snap = snapThisFrame;
         typedThisFrame = false;
-        sync(typing);
+        snapThisFrame = false;
+        sync(typing, snap);
     };
     const queueSync = () => motionScope.schedule(flushCaret);
-    const markTyped = () => {
+    const markTyped = (event) => {
         typedThisFrame = true;
         endKeyed = false;
+        if (event instanceof InputEvent && (event.inputType === "insertFromPaste" || event.inputType === "insertFromDrop"
+            || event.inputType === "deleteByCut" || event.inputType === "historyUndo" || event.inputType === "historyRedo")) {
+            snapThisFrame = true;
+        }
+        queueSync();
+    };
+    // Lexical 可以接管粘贴，不一定再发 beforeinput。一次替换后的选区不用从旧草稿飞过来。
+    const onTransfer = () => {
+        snapThisFrame = true;
+        endKeyed = false;
+        queueSync();
     };
     // 记下这一次移动插入符的是不是 End（带 Shift 的是在选字，没有插入符可画）
     const noteKey = (event) => {
         if (event.key === "Shift" || event.key === "Control" || event.key === "Meta" || event.key === "Alt")
             return;
         endKeyed = event.key === "End" && !event.shiftKey;
+        if (event.repeat && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+            snapThisFrame = true;
+            queueSync();
+        }
     };
     // 指针按下去的位置由浏览器自己定，不再沿用上一次 End 的偏向
     const clearEndKey = () => {
@@ -349,7 +367,23 @@ function installCaretMotion(readMotionMode) {
             return;
         queueSync();
     });
-    // 盯住一个富文本面。同一个面盯多次是幂等的，选项以最后一次为准
+    // DSH 显示展开按钮时会改输入框的右内边距，侧栏开合也会改变行宽。
+    // 这两种重排未必触发 selectionchange 或窗口 resize，只跟踪当前输入面的内容盒。
+    let observedInput = null;
+    let contentWidth;
+    const resizeObserver = new ResizeObserver(entries => {
+        for (const entry of entries) {
+            if (entry.target !== observedInput)
+                continue;
+            const width = entry.contentRect.width;
+            if (width === contentWidth)
+                continue;
+            contentWidth = width;
+            snapThisFrame = true;
+            queueSync();
+        }
+    });
+    // 选区短时消失时仍需观察可编辑属性，等 Lexical 重新接管。
     const observeComposer = (input) => {
         contentObserver.observe(input, {
             childList: true,
@@ -458,8 +492,13 @@ function installCaretMotion(readMotionMode) {
     };
     // 富文本面上这一处折叠选区的视口矩形。量不出来给 null，调用方要把原生插入符还回去
     const measureRich = (input, range) => {
-        const rect = range.getBoundingClientRect();
-        if (rect.height > 0)
+        // 软折行处，同一偏移可能同时给出上行末尾和下行开头。DOM 不暴露浏览器的偏向，
+        // 这时不能取包围盒或猜一边；仅在这个位置还给原生插入符。
+        const rects = range.getClientRects();
+        if (rects.length > 1)
+            return null;
+        const rect = rects[0];
+        if (rect !== undefined && rect.height > 0)
             return { left: rect.left, top: rect.top, height: rect.height };
         // 零矩形：光标贴着换行符——空段落（<p><br></p>）与软换行都是这条路的常客
         const anchor = nearestBreak(range);
@@ -471,18 +510,13 @@ function installCaretMotion(readMotionMode) {
             return emptyLineBox(input);
         }
         const breakRect = anchor.lineBreak.getBoundingClientRect();
-        if (anchor.before)
-            return { left: breakRect.left, top: breakRect.top, height: breakRect.height };
-        // 换行符之后是下一行的行首：横向退到段落的内容左边界，纵向走一行
-        const block = anchor.lineBreak.parentElement;
-        if (block === null)
+        // Lexical 空段落的末尾 br 只占一行，两侧的 DOM 偏移都在这同一行。
+        // 非末尾 br 后若没有可直接测量的行盒，交回浏览器，不凭行高推算下一行。
+        if (!anchor.before && anchor.lineBreak.nextSibling !== null)
             return null;
-        const lineHeight = Number.parseFloat(getComputedStyle(block).lineHeight);
-        return {
-            left: block.getBoundingClientRect().left,
-            top: breakRect.top + (Number.isFinite(lineHeight) ? lineHeight : breakRect.height),
-            height: breakRect.height,
-        };
+        if (breakRect.height <= 0)
+            return null;
+        return { left: breakRect.left, top: breakRect.top, height: breakRect.height };
     };
     // 纯文本面上插入符的视口矩形，靠一层镜像量出来。镜像是个看不见的 div，挂在 body 上、量完就摘
     // 样式从 textarea 上抄，文本在插入符处断开，后半截整个包进一个 span，它的第一段行盒就是插入符
@@ -595,8 +629,6 @@ function installCaretMotion(readMotionMode) {
         const caret = document.createElement("div");
         caret.setAttribute(exports.CARET_LAYER_ATTRIBUTE, "");
         host.appendChild(caret);
-        if (input.isContentEditable)
-            observeComposer(input);
         const layer = { caret, visible: false, host, markedHost, willChangeTimer: 0 };
         caretLayerMap.set(input, layer);
         return layer;
@@ -657,8 +689,23 @@ function installCaretMotion(readMotionMode) {
         }
     };
     // 这一帧的光标归谁。typing 表示这一帧里来过一次输入
-    const sync = (typing) => {
+    const sync = (typing, snap) => {
         const mode = readMotionMode();
+        const activeElement = document.activeElement;
+        const focusedElement = activeElement instanceof HTMLElement ? activeElement : null;
+        const surfaceKind = focusedElement === null ? null : surfaceOf(focusedElement);
+        const target = mode === "off" || surfaceKind === null ? null : focusedElement;
+        if (target !== observedInput) {
+            resizeObserver.disconnect();
+            contentObserver.disconnect();
+            observedInput = target;
+            contentWidth = undefined;
+            if (target !== null) {
+                resizeObserver.observe(target);
+                if (surfaceKind === "rich")
+                    observeComposer(target);
+            }
+        }
         // 关是彻底的：自绘的那根和按掉标记一起撤掉，原生插入符回来。留着它们只会让读者看不见光标
         if (mode === "off") {
             for (const [input, layer] of caretLayerMap)
@@ -667,13 +714,6 @@ function installCaretMotion(readMotionMode) {
             return;
         }
         const selection = document.getSelection();
-        const activeElement = document.activeElement;
-        const focusedElement = activeElement instanceof HTMLElement ? activeElement : null;
-        const surfaceKind = focusedElement === null ? null : surfaceOf(focusedElement);
-        // 焦点落在富文本面上就先盯住它，哪怕此刻还不可编辑：contenteditable 短暂变 false 时，
-        // 只有盯着属性才等得到它变回来那一下
-        if (surfaceKind === "rich" && focusedElement !== null)
-            observeComposer(focusedElement);
         // 光标只出现在正拿着焦点的那个可编辑面上：hero 态的输入框没有可编辑面，多会话时也只有一个面拿着焦点
         // 选了字（合成中选中候选词也算）时不该有它
         let caretSurface = null;
@@ -732,7 +772,7 @@ function installCaretMotion(readMotionMode) {
         if (caretBox === null)
             hide(layer);
         else
-            draw(layer, caretBox, mode === "move" && typing);
+            draw(layer, caretBox, snap || (mode === "move" && typing));
         caretSurface.setAttribute(exports.CARET_ATTRIBUTE, "");
     };
     document.addEventListener("selectionchange", queueSync);
@@ -740,7 +780,10 @@ function installCaretMotion(readMotionMode) {
     document.addEventListener("focusout", syncAfterFocusChange);
     // move 档的判据。beforeinput 先于 selectionchange 到达，所以这一帧的移动算不算打字，读它比事后从位置上猜准
     // 输入法合成期间照样发 selectionchange、选区照样折叠（往真页面里注过合成，逐帧量过），所以这里不为合成单独分支
-    document.addEventListener("beforeinput", markTyped);
+    document.addEventListener("beforeinput", markTyped, true);
+    document.addEventListener("input", markTyped, true);
+    document.addEventListener("paste", onTransfer, true);
+    document.addEventListener("cut", onTransfer, true);
     // 软换行处偏向哪一边的判据：上一下是不是 End。捕获阶段听，免得被谁拦在半路
     document.addEventListener("keydown", noteKey, true);
     document.addEventListener("pointerdown", clearEndKey, true);
@@ -755,7 +798,11 @@ function installCaretMotion(readMotionMode) {
             document.removeEventListener("selectionchange", queueSync);
             document.removeEventListener("focusin", syncAfterFocusChange);
             document.removeEventListener("focusout", syncAfterFocusChange);
-            document.removeEventListener("beforeinput", markTyped);
+            document.removeEventListener("beforeinput", markTyped, true);
+            document.removeEventListener("input", markTyped, true);
+            document.removeEventListener("paste", onTransfer, true);
+            document.removeEventListener("cut", onTransfer, true);
+            resizeObserver.disconnect();
             document.removeEventListener("keydown", noteKey, true);
             document.removeEventListener("pointerdown", clearEndKey, true);
             document.removeEventListener("scroll", followPlainScroll, true);
@@ -7399,7 +7446,7 @@ function ChatUxConfigCard({ scope, locale, view }) {
     const copy = language.toLowerCase().split("-")[0] === "en" ? EN_COPY : ZH_COPY;
     const [section, setSection] = (0, react_1.useState)("conversation");
     const [savingField, setSavingField] = (0, react_1.useState)(null);
-    const [failedField, setFailedField] = (0, react_1.useState)(null);
+    const [failureCount, setFailureCount] = (0, react_1.useState)(0);
     const fieldId = (0, react_1.useId)();
     const autoFoldOn = storedAutoFold(snapshot.value);
     const followOn = storedFollow(snapshot.value);
@@ -7430,15 +7477,14 @@ function ChatUxConfigCard({ scope, locale, view }) {
     // 写入一个字段，再从 host 读回来确认它真的落地了
     const writeField = async (field, next, readBack) => {
         setSavingField(field);
-        setFailedField(null);
         try {
             const accepted = await scope.set(field, next);
             const landed = accepted && readBack(scope.getSnapshot().value) === next;
             if (!landed)
-                setFailedField(field);
+                setFailureCount(count => count + 1);
         }
         catch {
-            setFailedField(field);
+            setFailureCount(count => count + 1);
         }
         finally {
             setSavingField(null);
@@ -7447,27 +7493,25 @@ function ChatUxConfigCard({ scope, locale, view }) {
     // 清掉用户层里的覆盖，让取值退回默认层
     const resetField = async (field) => {
         setSavingField(field);
-        setFailedField(null);
         try {
             await scope.unset(field);
             if (userLayerHasField(scope.getSnapshot().user, field))
-                setFailedField(field);
+                setFailureCount(count => count + 1);
         }
         catch {
-            setFailedField(field);
+            setFailureCount(count => count + 1);
         }
         finally {
             setSavingField(null);
         }
     };
-    // 一行设置：标签、说明、详情按钮、覆盖徽标与重置，右侧是控件；错误就地落在这一行的说明下面。
+    // 一行设置：标签、说明、详情按钮、覆盖徽标与重置，右侧是控件。
     // 长说明收进标签旁的提示图标，行内只留一眼能扫完的短说明
     const rowChrome = (field, label, hint, detail, control) => {
         const overridden = userLayerHasField(snapshot.user, field);
-        const failed = failedField === field;
-        return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.row, children: [(0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.rowText, children: [(0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.labelLine, children: [(0, jsx_runtime_1.jsx)("span", { className: config_card_styles_1.CARD_CLASS.label, children: label }), (0, jsx_runtime_1.jsx)(LabelInfo, { text: detail, label: label }), overridden && ((0, jsx_runtime_1.jsxs)("span", { className: config_card_styles_1.CARD_CLASS.badges, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Tag, { tone: "neutral", children: copy.overridden }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: config_card_styles_1.CARD_CLASS.reset, "aria-label": `${copy.reset} ${label}`, disabled: disabledFor(field), onClick: () => void resetField(field), children: copy.reset })] }))] }), (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.hint, children: hint }), failed && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.failed, role: "alert", children: copy.failed })] }), control] }));
+        return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.row, children: [(0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.rowText, children: [(0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.labelLine, children: [(0, jsx_runtime_1.jsx)("span", { className: config_card_styles_1.CARD_CLASS.label, children: label }), (0, jsx_runtime_1.jsx)(LabelInfo, { text: detail, label: label }), overridden && ((0, jsx_runtime_1.jsxs)("span", { className: config_card_styles_1.CARD_CLASS.badges, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Tag, { tone: "neutral", children: copy.overridden }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: config_card_styles_1.CARD_CLASS.reset, "aria-label": `${copy.reset} ${label}`, disabled: disabledFor(field), onClick: () => void resetField(field), children: copy.reset })] }))] }), (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.hint, children: hint })] }), control] }));
     };
-    return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.form, "data-plugin-config-form": "dsh-chat-ux", children: [(0, jsx_runtime_1.jsx)("div", { className: config_card_styles_1.CARD_CLASS.tabs, children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedTabs, { items: sectionTabs, value: section, onChange: setSection, label: copy.sectionNavLabel, size: "sm" }) }), unavailable && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.unavailable }), readOnly && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.readOnly }), (0, jsx_runtime_1.jsx)("section", { id: fieldId + "-section-conversation-panel", role: "tabpanel", "aria-labelledby": fieldId + "-section-conversation", "aria-hidden": section !== "conversation", hidden: section !== "conversation", children: (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.group, children: [(0, jsx_runtime_1.jsx)("h3", { className: config_card_styles_1.CARD_CLASS.groupTitle, children: copy.groupConversation }), (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.groupCard, children: [rowChrome(AUTO_FOLD_FIELD, copy.autoFoldLabel, copy.autoFoldHint, copy.autoFoldDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: autoFoldOn, disabled: disabledFor(AUTO_FOLD_FIELD), label: copy.autoFoldLabel, onChange: (next) => void writeField(AUTO_FOLD_FIELD, next, storedAutoFold) }))), rowChrome(FOLLOW_FIELD, copy.followLabel, copy.followHint, copy.followDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: followOn, disabled: disabledFor(FOLLOW_FIELD), label: copy.followLabel, onChange: (next) => void writeField(FOLLOW_FIELD, next, storedFollow) }))), rowChrome(LIVE_DIFF_FIELD, copy.liveDiffLabel, copy.liveDiffHint, copy.liveDiffDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: liveDiffOn, disabled: disabledFor(LIVE_DIFF_FIELD), label: copy.liveDiffLabel, onChange: (next) => void writeField(LIVE_DIFF_FIELD, next, storedLiveDiff) })))] })] }) }), (0, jsx_runtime_1.jsx)("section", { id: fieldId + "-section-composer-panel", role: "tabpanel", "aria-labelledby": fieldId + "-section-composer", "aria-hidden": section !== "composer", hidden: section !== "composer", children: (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.group, children: [(0, jsx_runtime_1.jsx)("h3", { className: config_card_styles_1.CARD_CLASS.groupTitle, children: copy.groupComposer }), (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.groupCard, children: [rowChrome(CARET_FIELD, copy.caretLabel, copy.caretHint, copy.caretDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-caret", value: caretMode, options: caretOptionList, onChange: (next) => void writeField(CARET_FIELD, next, storedCaret), label: copy.caretLabel, disabled: disabledFor(CARET_FIELD), className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(HIT_REEL_FIELD, copy.reelLabel, copy.reelHint, copy.reelDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: reelOn, disabled: disabledFor(HIT_REEL_FIELD), label: copy.reelLabel, onChange: (next) => void writeField(HIT_REEL_FIELD, next, storedHitReel) }))), rowChrome(CONTEXT_METER_STYLE_FIELD, copy.contextMeterLabel, copy.contextMeterHint, copy.contextMeterDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-context-meter-style", value: contextMeterStyle, options: contextMeterStyleOptions, onChange: (next) => void writeField(CONTEXT_METER_STYLE_FIELD, next, storedContextMeterStyle), label: copy.contextMeterLabel, disabled: disabledFor(CONTEXT_METER_STYLE_FIELD), className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(SEND_FLIGHT_FIELD, copy.sendFlightLabel, copy.sendFlightHint, copy.sendFlightDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: sendFlightOn, disabled: disabledFor(SEND_FLIGHT_FIELD), label: copy.sendFlightLabel, onChange: (next) => void writeField(SEND_FLIGHT_FIELD, next, storedSendFlight) })))] })] }) })] }));
+    return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.form, "data-plugin-config-form": "dsh-chat-ux", children: [(0, jsx_runtime_1.jsx)("div", { className: config_card_styles_1.CARD_CLASS.tabs, children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedTabs, { items: sectionTabs, value: section, onChange: setSection, label: copy.sectionNavLabel, size: "sm" }) }), failureCount > 0 && (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Toast, { text: copy.failed, icon: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconWarningOutlineRegular, {}), onDone: () => setFailureCount(0) }, failureCount), unavailable && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.unavailable }), readOnly && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.readOnly }), (0, jsx_runtime_1.jsx)("section", { id: fieldId + "-section-conversation-panel", role: "tabpanel", "aria-labelledby": fieldId + "-section-conversation", "aria-hidden": section !== "conversation", hidden: section !== "conversation", children: (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.group, children: [(0, jsx_runtime_1.jsx)("h3", { className: config_card_styles_1.CARD_CLASS.groupTitle, children: copy.groupConversation }), (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.groupCard, children: [rowChrome(AUTO_FOLD_FIELD, copy.autoFoldLabel, copy.autoFoldHint, copy.autoFoldDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: autoFoldOn, disabled: disabledFor(AUTO_FOLD_FIELD), label: copy.autoFoldLabel, onChange: (next) => void writeField(AUTO_FOLD_FIELD, next, storedAutoFold) }))), rowChrome(FOLLOW_FIELD, copy.followLabel, copy.followHint, copy.followDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: followOn, disabled: disabledFor(FOLLOW_FIELD), label: copy.followLabel, onChange: (next) => void writeField(FOLLOW_FIELD, next, storedFollow) }))), rowChrome(LIVE_DIFF_FIELD, copy.liveDiffLabel, copy.liveDiffHint, copy.liveDiffDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: liveDiffOn, disabled: disabledFor(LIVE_DIFF_FIELD), label: copy.liveDiffLabel, onChange: (next) => void writeField(LIVE_DIFF_FIELD, next, storedLiveDiff) })))] })] }) }), (0, jsx_runtime_1.jsx)("section", { id: fieldId + "-section-composer-panel", role: "tabpanel", "aria-labelledby": fieldId + "-section-composer", "aria-hidden": section !== "composer", hidden: section !== "composer", children: (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.group, children: [(0, jsx_runtime_1.jsx)("h3", { className: config_card_styles_1.CARD_CLASS.groupTitle, children: copy.groupComposer }), (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.groupCard, children: [rowChrome(CARET_FIELD, copy.caretLabel, copy.caretHint, copy.caretDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-caret", value: caretMode, options: caretOptionList, onChange: (next) => void writeField(CARET_FIELD, next, storedCaret), label: copy.caretLabel, disabled: disabledFor(CARET_FIELD), className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(HIT_REEL_FIELD, copy.reelLabel, copy.reelHint, copy.reelDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: reelOn, disabled: disabledFor(HIT_REEL_FIELD), label: copy.reelLabel, onChange: (next) => void writeField(HIT_REEL_FIELD, next, storedHitReel) }))), rowChrome(CONTEXT_METER_STYLE_FIELD, copy.contextMeterLabel, copy.contextMeterHint, copy.contextMeterDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-context-meter-style", value: contextMeterStyle, options: contextMeterStyleOptions, onChange: (next) => void writeField(CONTEXT_METER_STYLE_FIELD, next, storedContextMeterStyle), label: copy.contextMeterLabel, disabled: disabledFor(CONTEXT_METER_STYLE_FIELD), className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(SEND_FLIGHT_FIELD, copy.sendFlightLabel, copy.sendFlightHint, copy.sendFlightDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: sendFlightOn, disabled: disabledFor(SEND_FLIGHT_FIELD), label: copy.sendFlightLabel, onChange: (next) => void writeField(SEND_FLIGHT_FIELD, next, storedSendFlight) })))] })] }) })] }));
 }
 // 标签旁的说明按钮：点击或聚焦后显示完整说明，触屏也能读
 function LabelInfo({ text, label }) {
@@ -7536,7 +7580,6 @@ exports.CARD_CLASS = {
     badges: "dsh-chat-ux-card-badges",
     reset: "dsh-chat-ux-card-reset",
     hint: "dsh-chat-ux-card-hint",
-    failed: "dsh-chat-ux-card-failed",
     segment: "dsh-chat-ux-card-segment",
 };
 // 每种颜色都来自主题令牌，所以卡片跟随深浅色切换，不需要第二套规则
@@ -7684,13 +7727,6 @@ exports.CARD_CSS = `/* dsh-chat-ux —— 插件配置卡片 */
 .${exports.CARD_CLASS.hint} {
   margin: 0;
   color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.${exports.CARD_CLASS.failed} {
-  margin: 0;
-  color: var(--dsw-alias-state-error-primary);
   font-size: 12px;
   line-height: 18px;
 }

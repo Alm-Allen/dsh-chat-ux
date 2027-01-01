@@ -69,6 +69,7 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
     const motionScope = motion.createScope("caret", "interaction")
     // 这一帧里来过一次输入。move 档靠它把打字和显式移动分开
     let typedThisFrame = false
+    let snapThisFrame = false
     // 减少动效偏好。开着时位移过渡整条被样式表停掉，也就没有合成层要提
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)")
     // 上一次移动插入符的是 End 键
@@ -79,20 +80,38 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
     // 排一帧同步。同一帧里来多少次触发都只跑一次
     const flushCaret = (): void => {
         const typing = typedThisFrame
+        const snap = snapThisFrame
         typedThisFrame = false
-        sync(typing)
+        snapThisFrame = false
+        sync(typing, snap)
     }
     const queueSync = (): void => motionScope.schedule(flushCaret)
 
-    const markTyped = (): void => {
+    const markTyped = (event: Event): void => {
         typedThisFrame = true
         endKeyed = false
+        if (event instanceof InputEvent && (event.inputType === "insertFromPaste" || event.inputType === "insertFromDrop"
+            || event.inputType === "deleteByCut" || event.inputType === "historyUndo" || event.inputType === "historyRedo")) {
+            snapThisFrame = true
+        }
+        queueSync()
+    }
+
+    // Lexical 可以接管粘贴，不一定再发 beforeinput。一次替换后的选区不用从旧草稿飞过来。
+    const onTransfer = (): void => {
+        snapThisFrame = true
+        endKeyed = false
+        queueSync()
     }
 
     // 记下这一次移动插入符的是不是 End（带 Shift 的是在选字，没有插入符可画）
     const noteKey = (event: KeyboardEvent): void => {
         if (event.key === "Shift" || event.key === "Control" || event.key === "Meta" || event.key === "Alt") return
         endKeyed = event.key === "End" && !event.shiftKey
+        if (event.repeat && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+            snapThisFrame = true
+            queueSync()
+        }
     }
 
     // 指针按下去的位置由浏览器自己定，不再沿用上一次 End 的偏向
@@ -117,7 +136,22 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
         queueSync()
     })
 
-    // 盯住一个富文本面。同一个面盯多次是幂等的，选项以最后一次为准
+    // DSH 显示展开按钮时会改输入框的右内边距，侧栏开合也会改变行宽。
+    // 这两种重排未必触发 selectionchange 或窗口 resize，只跟踪当前输入面的内容盒。
+    let observedInput: HTMLElement | null = null
+    let contentWidth: number | undefined
+    const resizeObserver = new ResizeObserver(entries => {
+        for (const entry of entries) {
+            if (entry.target !== observedInput) continue
+            const width = entry.contentRect.width
+            if (width === contentWidth) continue
+            contentWidth = width
+            snapThisFrame = true
+            queueSync()
+        }
+    })
+
+    // 选区短时消失时仍需观察可编辑属性，等 Lexical 重新接管。
     const observeComposer = (input: HTMLElement): void => {
         contentObserver.observe(input, {
             childList: true,
@@ -220,8 +254,12 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
 
     // 富文本面上这一处折叠选区的视口矩形。量不出来给 null，调用方要把原生插入符还回去
     const measureRich = (input: HTMLElement, range: Range): CaretBox | null => {
-        const rect = range.getBoundingClientRect()
-        if (rect.height > 0) return {left: rect.left, top: rect.top, height: rect.height}
+        // 软折行处，同一偏移可能同时给出上行末尾和下行开头。DOM 不暴露浏览器的偏向，
+        // 这时不能取包围盒或猜一边；仅在这个位置还给原生插入符。
+        const rects = range.getClientRects()
+        if (rects.length > 1) return null
+        const rect = rects[0]
+        if (rect !== undefined && rect.height > 0) return {left: rect.left, top: rect.top, height: rect.height}
         // 零矩形：光标贴着换行符——空段落（<p><br></p>）与软换行都是这条路的常客
         const anchor = nearestBreak(range)
         if (anchor === null) {
@@ -231,16 +269,11 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
             return emptyLineBox(input)
         }
         const breakRect = anchor.lineBreak.getBoundingClientRect()
-        if (anchor.before) return {left: breakRect.left, top: breakRect.top, height: breakRect.height}
-        // 换行符之后是下一行的行首：横向退到段落的内容左边界，纵向走一行
-        const block = anchor.lineBreak.parentElement
-        if (block === null) return null
-        const lineHeight = Number.parseFloat(getComputedStyle(block).lineHeight)
-        return {
-            left: block.getBoundingClientRect().left,
-            top: breakRect.top + (Number.isFinite(lineHeight) ? lineHeight : breakRect.height),
-            height: breakRect.height,
-        }
+        // Lexical 空段落的末尾 br 只占一行，两侧的 DOM 偏移都在这同一行。
+        // 非末尾 br 后若没有可直接测量的行盒，交回浏览器，不凭行高推算下一行。
+        if (!anchor.before && anchor.lineBreak.nextSibling !== null) return null
+        if (breakRect.height <= 0) return null
+        return {left: breakRect.left, top: breakRect.top, height: breakRect.height}
     }
 
     // 纯文本面上插入符的视口矩形，靠一层镜像量出来。镜像是个看不见的 div，挂在 body 上、量完就摘
@@ -349,7 +382,6 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
         const caret = document.createElement("div")
         caret.setAttribute(CARET_LAYER_ATTRIBUTE, "")
         host.appendChild(caret)
-        if (input.isContentEditable) observeComposer(input)
         const layer: CaretLayer = {caret, visible: false, host, markedHost, willChangeTimer: 0}
         caretLayerMap.set(input, layer)
         return layer
@@ -411,8 +443,22 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
     }
 
     // 这一帧的光标归谁。typing 表示这一帧里来过一次输入
-    const sync = (typing: boolean): void => {
+    const sync = (typing: boolean, snap: boolean): void => {
         const mode = readMotionMode()
+        const activeElement = document.activeElement
+        const focusedElement = activeElement instanceof HTMLElement ? activeElement : null
+        const surfaceKind = focusedElement === null ? null : surfaceOf(focusedElement)
+        const target = mode === "off" || surfaceKind === null ? null : focusedElement
+        if (target !== observedInput) {
+            resizeObserver.disconnect()
+            contentObserver.disconnect()
+            observedInput = target
+            contentWidth = undefined
+            if (target !== null) {
+                resizeObserver.observe(target)
+                if (surfaceKind === "rich") observeComposer(target)
+            }
+        }
         // 关是彻底的：自绘的那根和按掉标记一起撤掉，原生插入符回来。留着它们只会让读者看不见光标
         if (mode === "off") {
             for (const [input, layer] of caretLayerMap) release(input, layer)
@@ -420,12 +466,6 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
             return
         }
         const selection = document.getSelection()
-        const activeElement = document.activeElement
-        const focusedElement = activeElement instanceof HTMLElement ? activeElement : null
-        const surfaceKind = focusedElement === null ? null : surfaceOf(focusedElement)
-        // 焦点落在富文本面上就先盯住它，哪怕此刻还不可编辑：contenteditable 短暂变 false 时，
-        // 只有盯着属性才等得到它变回来那一下
-        if (surfaceKind === "rich" && focusedElement !== null) observeComposer(focusedElement)
         // 光标只出现在正拿着焦点的那个可编辑面上：hero 态的输入框没有可编辑面，多会话时也只有一个面拿着焦点
         // 选了字（合成中选中候选词也算）时不该有它
         let caretSurface: HTMLElement | null = null
@@ -475,7 +515,7 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
         let caretBox: CaretBox | null = measured
         if (caretSurface instanceof HTMLTextAreaElement) caretBox = clipToField(caretSurface, measured)
         if (caretBox === null) hide(layer)
-        else draw(layer, caretBox, mode === "move" && typing)
+        else draw(layer, caretBox, snap || (mode === "move" && typing))
         caretSurface.setAttribute(CARET_ATTRIBUTE, "")
     }
 
@@ -484,7 +524,10 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
     document.addEventListener("focusout", syncAfterFocusChange)
     // move 档的判据。beforeinput 先于 selectionchange 到达，所以这一帧的移动算不算打字，读它比事后从位置上猜准
     // 输入法合成期间照样发 selectionchange、选区照样折叠（往真页面里注过合成，逐帧量过），所以这里不为合成单独分支
-    document.addEventListener("beforeinput", markTyped)
+    document.addEventListener("beforeinput", markTyped, true)
+    document.addEventListener("input", markTyped, true)
+    document.addEventListener("paste", onTransfer, true)
+    document.addEventListener("cut", onTransfer, true)
     // 软换行处偏向哪一边的判据：上一下是不是 End。捕获阶段听，免得被谁拦在半路
     document.addEventListener("keydown", noteKey, true)
     document.addEventListener("pointerdown", clearEndKey, true)
@@ -500,7 +543,11 @@ export function installCaretMotion(readMotionMode: () => CaretMotionMode): Caret
             document.removeEventListener("selectionchange", queueSync)
             document.removeEventListener("focusin", syncAfterFocusChange)
             document.removeEventListener("focusout", syncAfterFocusChange)
-            document.removeEventListener("beforeinput", markTyped)
+            document.removeEventListener("beforeinput", markTyped, true)
+            document.removeEventListener("input", markTyped, true)
+            document.removeEventListener("paste", onTransfer, true)
+            document.removeEventListener("cut", onTransfer, true)
+            resizeObserver.disconnect()
             document.removeEventListener("keydown", noteKey, true)
             document.removeEventListener("pointerdown", clearEndKey, true)
             document.removeEventListener("scroll", followPlainScroll, true)

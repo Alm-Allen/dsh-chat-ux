@@ -12,7 +12,7 @@
  */
 import {useCallback, useId, useState, useSyncExternalStore} from "react"
 import type {ReactElement} from "react"
-import {IconInfoOutlineRegular, SegmentedControl, SegmentedTabs, Switch, Tag, Tooltip} from "@deepseek-ai/dsh-client-ui-primitives"
+import {IconInfoOutlineRegular, IconWarningOutlineRegular, SegmentedControl, SegmentedTabs, Switch, Tag, Toast, Tooltip} from "@deepseek-ai/dsh-client-ui-primitives"
 import type {SegmentedControlOption, SegmentedTab} from "@deepseek-ai/dsh-client-ui-primitives"
 import type {CaretMotionMode} from "../chat/caret/caret-motion"
 import {CARD_CLASS} from "./config-card-styles"
@@ -218,7 +218,7 @@ export function ChatUxConfigCard({scope, locale, view}: ChatUxConfigCardProps): 
     const copy = language.toLowerCase().split("-")[0] === "en" ? EN_COPY : ZH_COPY
     const [section, setSection] = useState<SettingsSection>("conversation")
     const [savingField, setSavingField] = useState<string | null>(null)
-    const [failedField, setFailedField] = useState<string | null>(null)
+    const [failureCount, setFailureCount] = useState(0)
     const fieldId = useId()
 
     const autoFoldOn = storedAutoFold(snapshot.value)
@@ -256,13 +256,12 @@ export function ChatUxConfigCard({scope, locale, view}: ChatUxConfigCardProps): 
         readBack: (value: ChatUxSection | undefined) => T,
     ): Promise<void> => {
         setSavingField(field)
-        setFailedField(null)
         try {
             const accepted = await scope.set(field, next)
             const landed = accepted && readBack(scope.getSnapshot().value) === next
-            if (!landed) setFailedField(field)
+            if (!landed) setFailureCount(count => count + 1)
         } catch {
-            setFailedField(field)
+            setFailureCount(count => count + 1)
         } finally {
             setSavingField(null)
         }
@@ -271,18 +270,17 @@ export function ChatUxConfigCard({scope, locale, view}: ChatUxConfigCardProps): 
     // 清掉用户层里的覆盖，让取值退回默认层
     const resetField = async (field: string): Promise<void> => {
         setSavingField(field)
-        setFailedField(null)
         try {
             await scope.unset(field)
-            if (userLayerHasField(scope.getSnapshot().user, field)) setFailedField(field)
+            if (userLayerHasField(scope.getSnapshot().user, field)) setFailureCount(count => count + 1)
         } catch {
-            setFailedField(field)
+            setFailureCount(count => count + 1)
         } finally {
             setSavingField(null)
         }
     }
 
-    // 一行设置：标签、说明、详情按钮、覆盖徽标与重置，右侧是控件；错误就地落在这一行的说明下面。
+    // 一行设置：标签、说明、详情按钮、覆盖徽标与重置，右侧是控件。
     // 长说明收进标签旁的提示图标，行内只留一眼能扫完的短说明
     const rowChrome = (
         field: string,
@@ -292,7 +290,6 @@ export function ChatUxConfigCard({scope, locale, view}: ChatUxConfigCardProps): 
         control: ReactElement,
     ): ReactElement => {
         const overridden = userLayerHasField(snapshot.user, field)
-        const failed = failedField === field
         return (
             <div className={CARD_CLASS.row}>
                 <div className={CARD_CLASS.rowText}>
@@ -315,7 +312,6 @@ export function ChatUxConfigCard({scope, locale, view}: ChatUxConfigCardProps): 
                         )}
                     </div>
                     <p className={CARD_CLASS.hint}>{hint}</p>
-                    {failed && <p className={CARD_CLASS.failed} role="alert">{copy.failed}</p>}
                 </div>
                 {control}
             </div>
@@ -327,6 +323,8 @@ export function ChatUxConfigCard({scope, locale, view}: ChatUxConfigCardProps): 
             <div className={CARD_CLASS.tabs}>
                 <SegmentedTabs items={sectionTabs} value={section} onChange={setSection} label={copy.sectionNavLabel} size="sm"/>
             </div>
+            {failureCount > 0 && <Toast key={failureCount} text={copy.failed} icon={<IconWarningOutlineRegular/>}
+                onDone={() => setFailureCount(0)}/>}
             {unavailable && <p className={CARD_CLASS.notice} role="status">{copy.unavailable}</p>}
             {readOnly && <p className={CARD_CLASS.notice} role="status">{copy.readOnly}</p>}
             <section
