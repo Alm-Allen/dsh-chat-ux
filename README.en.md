@@ -37,16 +37,16 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 To install this release from GitHub, open **Plugins** → **Add plugin** in dsh and enter:
 
 ```
-github:Alm-Allen/dsh-chat-ux#v0.8.0
+github:Alm-Allen/dsh-chat-ux#v0.8.1
 ```
 
 Or install it in the `web` profile from the command line:
 
 ```sh
-dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.8.0
+dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.8.1
 ```
 
-The repository includes the build output. Omitting `#v0.8.0` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version; npm releases and GitHub tags are published separately and may differ.
+The repository includes the build output. Omitting `#v0.8.1` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version; npm releases and GitHub tags are published separately and may differ.
 
 If the change does not appear, restart dsh and reload the page. The switch on the Plugins page disables the plugin. To uninstall it from the `web` profile, run:
 
@@ -72,8 +72,9 @@ Every switch lives on the plugin's own row on the **Plugins** page:
 
 ## Compatibility
 
+- Chat UX `0.8.1` targets DSH `0.4.1-alpha.2`. In the expanded composer, Enter inserts a line break and Ctrl+Enter or Cmd+Enter sends. In the collapsed composer, Enter also sends. The animation follows these shortcuts and the main Send button without changing how DSH handles input.
 - With plugin `0.4.7` on dsh Desktop `0.3.0-rc.4`, a user confirmed that the panel scrolls with the pointer over a report summary. This was not a full compatibility check.
-- The latest item-by-item check was against dsh `0.3.0-rc.2` (0.4.2): the host attributes, tokens, seats, platform-module exports and client-loading contracts the plugin relies on were unchanged. The session panel and team toggle were introduced on dsh `0.3.0-rc.1`; task trees and reports use the experimental Timeline plugin. Reports cover the whole session and remain available across tree changes. Chat UX reads saved reports without enabling timed reports or making extra model calls. The toggle appears only in eligible root sessions.
+- An earlier item-by-item check was against dsh `0.3.0-rc.2` (0.4.2): the host attributes, tokens, seats, platform-module exports and client-loading contracts the plugin relies on were unchanged. The session panel and team toggle were introduced on dsh `0.3.0-rc.1`; task trees and reports use the experimental Timeline plugin. Reports cover the whole session and remain available across tree changes. Chat UX reads saved reports without enabling timed reports or making extra model calls. The toggle appears only in eligible root sessions.
 - `package.json` declares no `engines.dsh`; its client platform is `web`. Treat the check result for the corresponding dsh version as the compatibility statement.
 - Node `^24.22.3 || >=26.13.1`.
 
