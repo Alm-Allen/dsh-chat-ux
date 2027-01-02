@@ -32,8 +32,10 @@ export const SHIMMER_ATTRIBUTE = "data-shimmer"
 // 聊天列的滚动容器。dsh 的跟随逻辑挂在它身上，程序化焦点不该把它带动
 export const CONVERSATION_SCROLL_SELECTOR = "[data-conversation-scroll]"
 
-// 空白会话提交后立即切换到 active，必须在捕获提交手势时判断。
-export const HERO_CONVERSATION_SELECTOR = '[data-conversation-content][data-content-phase="hero"]'
+// 当前会话的根节点。会话切换时它的 data-conversation-session 换成新的会话 id
+export const CONVERSATION_CONTENT_SELECTOR = "[data-conversation-content]"
+export const CONVERSATION_SESSION_ATTRIBUTE = "data-conversation-session"
+export const CONVERSATION_SESSION_SELECTOR = `[${CONVERSATION_SESSION_ATTRIBUTE}]`
 
 /**
  * 跟随开着时 dsh 挂在聊天框架上的语义属性；它没了，就说明跟随已经被关掉。
@@ -55,15 +57,6 @@ export const COMPOSER_SELECTOR = "[data-composer-seat]"
 
 // 输入框那层可编辑面。它是 contenteditable，插入符动效按它定位
 export const COMPOSER_INPUT_SELECTOR = "[data-composer-input]"
-
-// 输入卡片（那条胶囊）。落在它里面的点击可能是提交
-export const COMPOSER_CARD_SELECTOR = "[data-composer-card]"
-
-/**
- * 提交之后 dsh 立刻挂上来的那条「即发即显」回显行；发送气泡的落点就是它。
- * 排队的那一条落在队列坞里、也带这个属性，所以要飞的那条必须连同聊天列一起认
- */
-export const SUBMISSION_ECHO_SELECTOR = "[data-submission-echo]"
 
 /**
  * 输入区里的纯文本框：提问卡片的作答框，以及排队消息的行内编辑框（子智能体跑着时追加的那几条在这里改）。

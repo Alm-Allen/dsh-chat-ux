@@ -19,7 +19,6 @@ import {CARD_CLASS} from "./config-card-styles"
 import {
     DEFAULT_AUTO_FOLD, DEFAULT_CARET_MOTION, DEFAULT_CONTEXT_METER_STYLE,
     DEFAULT_FOLLOW_ON_APPEAR, DEFAULT_HIT_REEL, DEFAULT_LIVE_DIFF,
-    DEFAULT_SEND_FLIGHT,
 } from "./settings-scope"
 import type {ChatUxSection, ConfigForm, ContextMeterStyle, LocaleLike} from "./settings-scope"
 
@@ -30,7 +29,6 @@ const HIT_REEL_FIELD = "hitReel"
 const CONTEXT_METER_STYLE_FIELD = "contextMeterStyle"
 const LIVE_DIFF_FIELD = "liveDiff"
 const FOLLOW_FIELD = "followOnAppear"
-const SEND_FLIGHT_FIELD = "sendFlight"
 
 // 一种语言的文案
 interface Copy {
@@ -63,9 +61,6 @@ interface Copy {
     liveDiffLabel: string
     liveDiffHint: string
     liveDiffDetail: string
-    sendFlightLabel: string
-    sendFlightHint: string
-    sendFlightDetail: string
     overridden: string
     reset: string
     failed: string
@@ -74,7 +69,7 @@ interface Copy {
 }
 
 const ZH_COPY: Copy = {
-    summary: () => "光标动效、读数与发送气泡都在这里调。",
+    summary: () => "光标动效、读数都在这里调。",
     sectionNavLabel: "dsh-chat-ux 设置分类",
     sectionConversation: "对话",
     sectionComposer: "输入区",
@@ -113,11 +108,6 @@ const ZH_COPY: Copy = {
     liveDiffHint: "写入、编辑或应用补丁时，显示实时的 +n -m 行数。",
     liveDiffDetail:
         "写入、编辑或应用补丁时，行尾的 +n -m 会跟着内容逐步更新。一次修改多个文件时，显示合计行数。",
-    sendFlightLabel: "发送气泡形变",
-    sendFlightHint: "发送后，输入框收成落点气泡的形变过渡。",
-    sendFlightDetail:
-        "发出之后，一块与输入框同形同色的方块从输入框上沿升起，带在里面的就是刚发的那句话，一边收窄一边折行、"
-        + "换成气泡的颜色，落成落点那条气泡。关掉就回到 dsh 原来的样子。",
     overridden: "已覆盖",
     reset: "重置",
     failed: "保存未生效，请重试。",
@@ -127,7 +117,7 @@ const ZH_COPY: Copy = {
 
 const EN_COPY: Copy = {
     summary: () =>
-        "The caret motion, the readouts and the send bubble are all adjustable here.",
+        "The caret motion and the readouts are all adjustable here.",
     sectionNavLabel: "dsh-chat-ux setting sections",
     sectionConversation: "Conversation",
     sectionComposer: "Composer",
@@ -170,12 +160,6 @@ const EN_COPY: Copy = {
     liveDiffDetail:
         "Show live +n -m counts while writing, editing, or applying a patch. A single patch spanning multiple files "
         + "shows their combined counts.",
-    sendFlightLabel: "Send bubble morph",
-    sendFlightHint: "The composer morphs into the sent bubble.",
-    sendFlightDetail:
-        "Once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed. "
-        + "It narrows and re-wraps as it goes, then turns into the colour of the bubble it lands on. "
-        + "Off restores dsh's own behaviour.",
     overridden: "Overridden",
     reset: "Reset",
     failed: "The save did not take effect. Please try again.",
@@ -227,7 +211,6 @@ export function ChatUxConfigCard({scope, locale, view}: ChatUxConfigCardProps): 
     const contextMeterStyle = storedContextMeterStyle(snapshot.value)
     const liveDiffOn = storedLiveDiff(snapshot.value)
     const caretMode = storedCaret(snapshot.value)
-    const sendFlightOn = storedSendFlight(snapshot.value)
 
     const unavailable = snapshot.status === "unavailable"
     const readOnly = snapshot.writable === false
@@ -404,14 +387,6 @@ export function ChatUxConfigCard({scope, locale, view}: ChatUxConfigCardProps): 
                                 className={CARD_CLASS.segment}
                             />
                         ))}
-                        {rowChrome(SEND_FLIGHT_FIELD, copy.sendFlightLabel, copy.sendFlightHint, copy.sendFlightDetail, (
-                            <Switch
-                                checked={sendFlightOn}
-                                disabled={disabledFor(SEND_FLIGHT_FIELD)}
-                                label={copy.sendFlightLabel}
-                                onChange={(next: boolean) => void writeField(SEND_FLIGHT_FIELD, next, storedSendFlight)}
-                            />
-                        ))}
                     </div>
                 </div>
             </section>
@@ -452,10 +427,6 @@ function storedContextMeterStyle(value: ChatUxSection | undefined): ContextMeter
 
 function storedCaret(value: ChatUxSection | undefined): CaretMotionMode {
     return value?.caretMotion ?? DEFAULT_CARET_MOTION
-}
-
-function storedSendFlight(value: ChatUxSection | undefined): boolean {
-    return value?.sendFlight ?? DEFAULT_SEND_FLIGHT
 }
 
 function nonEmpty(value: string | null | undefined): string | undefined {

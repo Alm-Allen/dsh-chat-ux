@@ -59,7 +59,7 @@ const fold_observers_1 = require("./chat/fold/fold-observers");
 const process_fold_1 = require("./chat/fold/process-fold");
 const program_fold_1 = require("./chat/fold/program-fold");
 const reasoning_fold_1 = require("./chat/fold/reasoning-fold");
-const send_flight_1 = require("./chat/send-flight/send-flight");
+const turn_process_fold_1 = require("./chat/fold/turn-process-fold");
 const settings_card_1 = require("./settings/settings-card");
 const settings_scope_1 = require("./settings/settings-scope");
 const transcript_default_1 = require("./settings/transcript-default");
@@ -106,7 +106,6 @@ function apply(ctx) {
         contextMeterStyle: settings_scope_1.DEFAULT_CONTEXT_METER_STYLE,
         liveDiff: settings_scope_1.DEFAULT_LIVE_DIFF,
         followOn: settings_scope_1.DEFAULT_FOLLOW_ON_APPEAR,
-        sendFlight: settings_scope_1.DEFAULT_SEND_FLIGHT,
     };
     // 插入符动效不是每一轮现读，而是常驻的 DOM 状态：配置一改就得重新落一次
     // （卡片上保存完不必刷新页面），插件卸下时也要把写过的东西撤干净。所以订阅由这里拿着，syncSettings 是唯一的入口
@@ -137,6 +136,7 @@ function apply(ctx) {
         const reasoning = (0, reasoning_fold_1.installReasoningFold)();
         const process = (0, process_fold_1.installProcessFold)(defersCollapse);
         const program = (0, program_fold_1.installProgramFold)();
+        const turnProcessFold = (0, turn_process_fold_1.installSessionSwitchTurnFold)(defersCollapse);
         // 三块共用同一个观察者：哪一行、哪一组、哪个程序行被碰到由它一处认出来，再分给三块各自的收敛
         const unwatch = (0, fold_observers_1.createFoldWatch)((rows, groups, programs) => {
             reasoning.sync(rows);
@@ -148,6 +148,7 @@ function apply(ctx) {
             reasoning.dispose();
             process.dispose();
             program.dispose();
+            turnProcessFold();
         };
     };
     let followHandle = null;
@@ -168,7 +169,6 @@ function apply(ctx) {
         settings.contextMeterStyle = value?.contextMeterStyle ?? settings_scope_1.DEFAULT_CONTEXT_METER_STYLE;
         settings.liveDiff = value?.liveDiff ?? settings_scope_1.DEFAULT_LIVE_DIFF;
         settings.followOn = value?.followOnAppear ?? settings_scope_1.DEFAULT_FOLLOW_ON_APPEAR;
-        settings.sendFlight = value?.sendFlight ?? settings_scope_1.DEFAULT_SEND_FLIGHT;
         caret.resync();
         syncContextMeter();
         syncAutoFold();
@@ -219,9 +219,6 @@ function apply(ctx) {
         followHandle.afterFold(control);
         return true;
     }), "dsh-chat-ux: fold glide");
-    // 发送气泡的形变：读者按下发送以后，整张输入卡片（连工具栏与草稿）收成落点那条气泡。开关关掉时
-    // 连起点都不量
-    ctx.effect(() => (0, send_flight_1.installSendFlight)(() => settings.sendFlight), "dsh-chat-ux: send flight");
     // 文件变更行同时接管直接调用与程序子调用，实时计数开关只控制准备态
     (0, file_mutation_row_1.installFileMutationRow)(services.slots, () => settings.liveDiff);
     // 输入框下方那枚「缓存命中」胶囊也归这一处：dsh 内置的那一枚只到整数，也没有档位色。这里用同一个 id
@@ -974,7 +971,7 @@ const priorityList = ["interaction", "layout", "decoration"];
  * 所以本插件只认这些属性。一个契约被两个以上的模块读到就放到这里，散在各处各写一份，改一处就会漏一处
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DARK_THEME_ATTRIBUTE = exports.DISCLOSURE_HEADER_SELECTOR = exports.DISCLOSURE_ROW_SELECTOR = exports.PROGRAM_DONE_STATE = exports.PROGRAM_CALL_SELECTOR = exports.PROCESS_CONTENT_SELECTOR = exports.PROCESS_BODY_SELECTOR = exports.MOTION_ATTRIBUTE = exports.MOTION_ROW_SELECTOR = exports.PROCESS_EXPANDED_MODE_ATTRIBUTE = exports.PROCESS_GROUP_SELECTOR = exports.SCROLL_KEYS = exports.COMPOSER_DOCK_SELECTOR = exports.COMPOSER_TEXTAREA_SELECTOR = exports.SUBMISSION_ECHO_SELECTOR = exports.COMPOSER_CARD_SELECTOR = exports.COMPOSER_INPUT_SELECTOR = exports.COMPOSER_SELECTOR = exports.FOLLOW_THRESHOLD_PX = exports.FOLLOWING_TAIL_SELECTOR = exports.FOLLOWING_TAIL_ATTRIBUTE = exports.HERO_CONVERSATION_SELECTOR = exports.CONVERSATION_SCROLL_SELECTOR = exports.SHIMMER_ATTRIBUTE = exports.SHIMMER_SELECTOR = exports.RUNNING_STATE = exports.CALL_ROW_SELECTOR = exports.THINK_ROW_SELECTOR = exports.CHAT_FLOW_SELECTOR = void 0;
+exports.DARK_THEME_ATTRIBUTE = exports.DISCLOSURE_HEADER_SELECTOR = exports.DISCLOSURE_ROW_SELECTOR = exports.PROGRAM_DONE_STATE = exports.PROGRAM_CALL_SELECTOR = exports.PROCESS_CONTENT_SELECTOR = exports.PROCESS_BODY_SELECTOR = exports.MOTION_ATTRIBUTE = exports.MOTION_ROW_SELECTOR = exports.PROCESS_EXPANDED_MODE_ATTRIBUTE = exports.PROCESS_GROUP_SELECTOR = exports.SCROLL_KEYS = exports.COMPOSER_DOCK_SELECTOR = exports.COMPOSER_TEXTAREA_SELECTOR = exports.COMPOSER_INPUT_SELECTOR = exports.COMPOSER_SELECTOR = exports.FOLLOW_THRESHOLD_PX = exports.FOLLOWING_TAIL_SELECTOR = exports.FOLLOWING_TAIL_ATTRIBUTE = exports.CONVERSATION_SESSION_SELECTOR = exports.CONVERSATION_SESSION_ATTRIBUTE = exports.CONVERSATION_CONTENT_SELECTOR = exports.CONVERSATION_SCROLL_SELECTOR = exports.SHIMMER_ATTRIBUTE = exports.SHIMMER_SELECTOR = exports.RUNNING_STATE = exports.CALL_ROW_SELECTOR = exports.THINK_ROW_SELECTOR = exports.CHAT_FLOW_SELECTOR = void 0;
 // 聊天列
 exports.CHAT_FLOW_SELECTOR = "[data-chat-flow]";
 // 每一行思考行；它的阶段看 data-state
@@ -995,8 +992,10 @@ exports.SHIMMER_SELECTOR = "[data-shimmer]";
 exports.SHIMMER_ATTRIBUTE = "data-shimmer";
 // 聊天列的滚动容器。dsh 的跟随逻辑挂在它身上，程序化焦点不该把它带动
 exports.CONVERSATION_SCROLL_SELECTOR = "[data-conversation-scroll]";
-// 空白会话提交后立即切换到 active，必须在捕获提交手势时判断。
-exports.HERO_CONVERSATION_SELECTOR = '[data-conversation-content][data-content-phase="hero"]';
+// 当前会话的根节点。会话切换时它的 data-conversation-session 换成新的会话 id
+exports.CONVERSATION_CONTENT_SELECTOR = "[data-conversation-content]";
+exports.CONVERSATION_SESSION_ATTRIBUTE = "data-conversation-session";
+exports.CONVERSATION_SESSION_SELECTOR = `[${exports.CONVERSATION_SESSION_ATTRIBUTE}]`;
 /**
  * 跟随开着时 dsh 挂在聊天框架上的语义属性；它没了，就说明跟随已经被关掉。
  * 属性名与选择器两种形式各有人用：前者喂 attributeFilter，后者查页面，两个都写在这里
@@ -1013,13 +1012,6 @@ exports.FOLLOW_THRESHOLD_PX = 25;
 exports.COMPOSER_SELECTOR = "[data-composer-seat]";
 // 输入框那层可编辑面。它是 contenteditable，插入符动效按它定位
 exports.COMPOSER_INPUT_SELECTOR = "[data-composer-input]";
-// 输入卡片（那条胶囊）。落在它里面的点击可能是提交
-exports.COMPOSER_CARD_SELECTOR = "[data-composer-card]";
-/**
- * 提交之后 dsh 立刻挂上来的那条「即发即显」回显行；发送气泡的落点就是它。
- * 排队的那一条落在队列坞里、也带这个属性，所以要飞的那条必须连同聊天列一起认
- */
-exports.SUBMISSION_ECHO_SELECTOR = "[data-submission-echo]";
 /**
  * 输入区里的纯文本框：提问卡片的作答框，以及排队消息的行内编辑框（子智能体跑着时追加的那几条在这里改）。
  * 两者都是 textarea，都住在输入区座位里，主会话与侧栏里的子智能体会话都一样
@@ -1289,7 +1281,7 @@ const hitReelMirror = createSettingMirror(settings_scope_1.DEFAULT_HIT_REEL, sec
     __registry["settings/settings-scope.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DEFAULT_SEND_FLIGHT = exports.DEFAULT_FOLLOW_ON_APPEAR = exports.DEFAULT_LIVE_DIFF = exports.DEFAULT_CONTEXT_METER_STYLE = exports.DEFAULT_HIT_REEL = exports.DEFAULT_CARET_MOTION = exports.DEFAULT_AUTO_FOLD = void 0;
+exports.DEFAULT_FOLLOW_ON_APPEAR = exports.DEFAULT_LIVE_DIFF = exports.DEFAULT_CONTEXT_METER_STYLE = exports.DEFAULT_HIT_REEL = exports.DEFAULT_CARET_MOTION = exports.DEFAULT_AUTO_FOLD = void 0;
 // 下面每个默认值在 host 侧 src/index.ts 里都有一份，改一处就要改另一处
 // 思考行、过程组与程序行自己开合，这是本插件的主要效果
 exports.DEFAULT_AUTO_FOLD = true;
@@ -1303,8 +1295,6 @@ exports.DEFAULT_CONTEXT_METER_STYLE = "gradient";
 exports.DEFAULT_LIVE_DIFF = true;
 // dsh 自己的跟随在结构时刻会掉队，实测一次 run_code 执行里落后到一百四十像素上下，正好把新出现的行推出视野
 exports.DEFAULT_FOLLOW_ON_APPEAR = true;
-// 发送那一下，整张输入卡片收成落点那条气泡。关掉时气泡直接出现在那里
-exports.DEFAULT_SEND_FLIGHT = true;
     };
 
     __registry["chat/cache-hit/cache-hit-styles.js"] = function (module, exports, require) {
@@ -4022,6 +4012,7 @@ const groups = ["progress", "uncertainties", "userActions"];
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.installCallAppearFollow = installCallAppearFollow;
+exports.isSessionSwitch = isSessionSwitch;
 const dom_contract_1 = require("../../dom-contract");
 const fold_glide_1 = require("../fold/fold-glide");
 const scheduler_1 = require("../motion/scheduler");
@@ -4040,6 +4031,7 @@ function installCallAppearFollow() {
     const groupPortSet = new Set();
     const pendingPortSet = new Set();
     const pausedScrollerSet = new WeakSet();
+    let lastMainSessionId = null;
     const tick = ({ time, overloaded }) => {
         const folding = (0, fold_glide_1.isFoldGlideBusy)();
         for (const port of pendingPortSet) {
@@ -4133,10 +4125,18 @@ function installCallAppearFollow() {
             if (!trackedPort.content.closest(dom_contract_1.PROCESS_GROUP_SELECTOR)?.querySelector(LIVE_TITLE_SELECTOR))
                 detach(trackedPort);
         }
+        const sessionId = group ? null
+            : content.closest(dom_contract_1.CONVERSATION_SESSION_SELECTOR)?.getAttribute(dom_contract_1.CONVERSATION_SESSION_ATTRIBUTE) ?? null;
+        const sessionSwitched = isSessionSwitch(lastMainSessionId, sessionId);
+        if (sessionId !== null)
+            lastMainSessionId = sessionId;
         // 探针信号晚于第一次排版，第一批思考可能已经撑满组体
         const outerPinned = content.closest(dom_contract_1.FOLLOWING_TAIL_SELECTOR) !== null;
         const newGroup = appearing && outerPinned && !pausedScrollerSet.has(scroller);
-        const following = group ? bottomGap(scroller) <= 1 || newGroup : outerPinned;
+        const following = group ? bottomGap(scroller) <= 1 || newGroup : outerPinned || sessionSwitched;
+        // 切会话时 dsh 会恢复上一次的阅读位置；自动到最底部先占住底，之后尺寸变化继续由这个 port 跟随
+        if (sessionSwitched)
+            scroller.scrollTop = scroller.scrollHeight;
         const port = {
             content, scroller, following, position: null, lastFrame: 0, intentObserver: null,
             lastTop: scroller.scrollTop,
@@ -4263,6 +4263,9 @@ const DISABLED_GROUP_SELECTOR = "[hidden], [" + dom_contract_1.PROCESS_EXPANDED_
 const LIVE_TITLE_SELECTOR = "button[data-process-activity] " + dom_contract_1.SHIMMER_SELECTOR;
 function bottomGap(scroller) {
     return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+}
+function isSessionSwitch(previousSessionId, sessionId) {
+    return previousSessionId !== null && sessionId !== null && previousSessionId !== sessionId;
 }
     };
 
@@ -5759,1815 +5762,86 @@ function installReasoningFold() {
 }
     };
 
-    __registry["chat/send-flight/send-flight.js"] = function (module, exports, require) {
+    __registry["chat/fold/turn-process-fold.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.FLYING_ATTRIBUTE = void 0;
-exports.installSendFlight = installSendFlight;
+exports.shouldCollapseTurnProcessControl = shouldCollapseTurnProcessControl;
+exports.collapseTurnProcessControls = collapseTurnProcessControls;
+exports.installSessionSwitchTurnFold = installSessionSwitchTurnFold;
 /**
- * 发送气泡的起飞与落地。
- *
- * 提交那一刻抓下输入卡片、挂上与它逐像素重合的替身；等 dsh 的即发即显行出现后起飞；落定时移除替身、
- * 把回显行放出来。起点抓不到、起终点跨屏或用户关闭开关时一次都不动手。
- *
- * **输入卡片自始至终不藏。** 它一直在读者眼皮底下，气泡是从它上面升起来的；藏了它，读者会以为
- * 输入框连同草稿一起没了。替身挂着等回显时几乎透明（见 `SLAB_HOLD_OPACITY`），起飞那一刻才显形。
- *
- * 回显行必须在起飞那一帧绘制前藏住；后台标签页 rAF 会停，所以另设兜底定时器保证消息一定被放出来。
+ * 切会话后把上一会话留下的整轮展开收回到「已完成，用时…」控件。
+ * 切会话会重建 ChatView，但 DSH 的 chatStore 按 session 保留手动展开状态；新会话的整轮控件
+ * 仍可能带着 aria-expanded=true。这里只模拟点击已展开且可收起的控件，让历史轮次回到默认收起。
  */
-const scheduler_1 = require("../motion/scheduler");
 const dom_contract_1 = require("../../dom-contract");
-const send_morph_1 = require("./send-morph");
-const submit_gesture_1 = require("./submit-gesture");
-/** 挂在回显行上的标记：有它，那一行就先藏着。规则在 `send-flight-styles.ts`，两边必须一字不差。 */
-exports.FLYING_ATTRIBUTE = 'data-chat-ux-send-flight';
-/** dsh 0.4.1-alpha.2 的展开输入框标记：在时普通 Enter 只换行。 */
-const COMPOSER_EXPANDED_ATTRIBUTE = 'data-composer-expanded';
-/**
- * 替身挂上之后等回显的上限（毫秒）。
- *
- * 超过就把替身撤掉、把卡片还给读者。正常提交到回显是 79 到 116 ms，留到 500 是给网络与一次重排的
- * 余量；排队那种「这条消息压根不会出现在聊天流里」的提交，最坏就是卡片消失这 500 ms。
- */
-const HOLD_MS = 500;
-/**
- * 位移上限的兜底值：一屏比它窄时按它算（见 `sameScreen`）。
- *
- * 聊天列的横向距离天生接近 900px，纵向又随窗口高度增长，不能用一个固定的像素上限判断要不要飞。
- */
-const FLIGHT_LIMIT_FLOOR_PX = 900;
-/** 兜底比飞行本身多留一点：定时器在后台被节流，也要赶在读者切回来之前把消息放出来。 */
-const RESCUE_MARGIN_MS = 400;
-/** 只认聊天流里的回显：排队的那条落在队列坞里，飞过去是另一种转场，本期不做。 */
-const ECHO_SELECTOR = dom_contract_1.CHAT_FLOW_SELECTOR + ' ' + dom_contract_1.SUBMISSION_ECHO_SELECTOR;
-/** 已经落定的用户行。它和回显行是同一个组件的两副面孔，结构差一层。 */
-const USER_ROW_SELECTOR = dom_contract_1.CHAT_FLOW_SELECTOR + ' [data-chat-flow-kind="user"]';
-/** 飞行期间要认的两种行，合成一句查：正式的用户行，以及它前面那条回显。 */
-const ROW_SELECTOR = USER_ROW_SELECTOR + ', ' + ECHO_SELECTOR;
-/**
- * 给整页装上发送气泡的起飞。
- */
-function installSendFlight(readEnabled) {
-    // 读者的系统偏好说了先。dsh 自己在滚动那一侧也是这么办的（`use-scroll-follow.ts` 的 `toBottom`）。
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-        return () => {
-        };
-    const motionScope = scheduler_1.motion.createScope("send-flight", "interaction");
-    /** 最近一次抓到的草稿起点。 */
-    let origin = null;
-    /** 已经认过的回显行。安装时先把页面里躺着的那些认下来——恢复会话时它们也在。 */
-    const handled = new WeakSet();
-    /** 正在飞的那一段。读者连发时，最后一段说了算。 */
-    let flight = null;
-    /** 定时器兜底。 */
-    let rescue = 0;
-    /** 替身挂着等回显的超时。 */
-    let holdTimer = 0;
-    for (const echo of document.querySelectorAll(ECHO_SELECTOR))
-        handled.add(echo);
-    /**
-     * 飞行期间盯行：回显被正式那一行换掉，是唯一一件要当场知道的事。
-     *
-     * 它在本帧渲染**之前**回调，所以同步认一次就够；但只在真有行进出时才认——预筛只看增删节点
-     * **自己**，两个属性都挂在行元素身上，认行不必往下找子树。
-     */
-    const rowWatcher = new MutationObserver((records) => {
-        const activeFlight = flight;
-        if (activeFlight === null || !touchesUserRow(records))
-            return;
-        const row = currentRow(activeFlight.previous);
-        if (row === null || row === activeFlight.hidden)
-            return;
-        activeFlight.hidden?.removeAttribute(exports.FLYING_ATTRIBUTE);
-        row.setAttribute(exports.FLYING_ATTRIBUTE, '');
-        activeFlight.hidden = row;
-        // 在绘制前藏好新行；落点统一由 tick 量，避免同一帧在这里再强制布局。
-        activeFlight.bubble = findBubble(row);
-    });
-    /** 落定：先把真实行放出来，再扔掉替身。顺序反了会闪一下空白。 */
-    const settle = () => {
-        const activeFlight = flight;
-        if (activeFlight === null)
-            return;
-        flight = null;
-        activeFlight.resume?.();
-        rowWatcher.disconnect();
-        window.clearTimeout(rescue);
-        rescue = 0;
-        activeFlight.hidden?.removeAttribute(exports.FLYING_ATTRIBUTE);
-        // **先让替身从文档里消失，再取消动画**，不能反过来。取消会让光晕回到「还没动过」的尺寸（整张
-        // 输入卡片那么大），而光晕那条把 scale 与 opacity 合在一起，是**可合成**的动画——取消要经合成器，
-        // 节点移除也要经合成器，两者顺序一错就会多画一帧：读者看到的是「宽度被瞬间拉长又闪回」。
-        // 节点一离开文档，它身上的动画随之失效，下面那次 cancel 只是显式清掉引用。
-        activeFlight.morph.wrapper.remove();
-        for (const animation of activeFlight.morph.animations)
-            animation.cancel();
-    };
-    /** 这一下飞不起来：把替身拆掉。输入卡片一直没藏过，不用还。 */
-    const dropHold = (draft) => {
-        draft.resume?.();
-        draft.wrapper.remove();
-    };
-    /**
-     * 撤回还挂着的替身。
-     *
-     * 没等到回显（超时、认不到、跨屏、或者上一段还挂着又来了一次）时走这里。**先移除替身再放出卡片**，
-     * 反过来会让两份内容在同一帧里同时画着。
-     */
-    const releaseHold = () => {
-        const draft = origin;
-        if (draft === null)
-            return;
-        origin = null;
-        window.clearTimeout(holdTimer);
-        holdTimer = 0;
-        echoWatcher.disconnect();
-        dropHold(draft);
-    };
-    /**
-     * 帧里三件事：认出「形变段走完了」并把壳归一、补一次终点的移动、约下一帧。
-     * 认行交给上面那个 observer——它不是每帧都有新答案的事。
-     *
-     * **位移与形状都不在这里写**：两条关键帧同一条时间轴，dsh 占住主线程时它们照样一起走，右边缘
-     * 始终在起点和终点之间。若把形状留在主线程，卡顿时未收窄的卡片会先飞到终点。
-     *
-     * 帧里剩下的两件都是主线程的事：`compact` 是一次性的样式写、`followTarget` 读的是当前布局。
-     */
-    const tick = () => {
-        const activeFlight = flight;
-        if (activeFlight === null)
-            return;
-        activeFlight.morph.alignStart();
-        const u = activeFlight.morph.progress();
-        if (u >= 1) {
-            // 走完了：把壳按最后一格归一，然后停掉这条链。**落定不在这里做**——动画自己的 `finished`
-            // 比这一帧早知道结果，主线程被长任务占住时也不会让替身停在终态上多停一格（见 `startFlight`）。
-            activeFlight.morph.compact(1);
-            return;
-        }
-        if (u > 0)
-            followTarget(activeFlight, u);
-        activeFlight.morph.compact(u);
-        motionScope.schedule(tick, "update");
-    };
-    /** 起一段飞行：把落点、采样、字层与动画补上，然后起跑。 */
-    const startFlight = (echo, draft) => {
-        // 上一段还在飞就先收掉它。不收的话旧替身会永远留在页面上（连发一次多一个幽灵），旧的那条真实行
-        // 也永远带着「先藏起来」的标记——读者再也看不见那条消息。读者连发时「最后一段说了算」，这一步就是它。
-        settle();
-        const bubble = findBubble(echo);
-        if (bubble === null) {
-            dropHold(draft);
-            return;
-        }
-        const box = bubble.getBoundingClientRect();
-        // 起点是替身挂上那一刻卡片的位置：它已经在屏幕上停在那了，这里只判它还能不能飞到终点。
-        const startAt = draft.origin;
-        const onSameScreen = sameScreen(startAt.left, box.left, window.innerWidth)
-            && sameScreen(startAt.top, box.top, window.innerHeight);
-        if (!onSameScreen) {
-            dropHold(draft);
-            return;
-        }
-        const morph = draft.launch(bubble, box);
-        if (morph === null) {
-            dropHold(draft);
-            return;
-        }
-        // **只藏回显行。** 输入卡片不藏：它一直在读者眼皮底下，气泡就是从它上面升起来的。
-        echo.setAttribute(exports.FLYING_ATTRIBUTE, '');
-        flight = {
-            morph,
-            resume: draft.resume,
-            targetAt: { left: box.left, top: box.top },
-            shiftedX: 0,
-            shiftedY: 0,
-            previous: lastUserRow(),
-            hidden: echo,
-            bubble,
-        };
-        rowWatcher.observe(document.body, { childList: true, subtree: true });
-        rescue = window.setTimeout(settle, send_morph_1.FLIGHT_MS + RESCUE_MARGIN_MS);
-        // 续聊沿用短暂的装饰让位。首发从提交起已暂停后台工作，直到实际落地才恢复。
-        if (!draft.resume)
-            scheduler_1.motion.deferDecorations(80);
-        motionScope.schedule(tick, "update");
-        // 落定交给位移那条动画自己。连发时 `flight` 已经换成新的一段，旧的那一轮比对不上、自然不落。
-        morph.finished.then(() => {
-            if (flight?.morph === morph)
-                settle();
-        });
-    };
-    /**
-     * 等这一次提交的回显。
-     *
-     * 替身已经挂在页面上了（见 `captureOrigin`），这里只认新冒出来的回显；超时由挂替身时设的那个
-     * 定时器兜底，不再在这里判时间。
-     */
-    const echoWatcher = new MutationObserver(() => {
-        const draft = origin;
-        if (draft === null) {
-            echoWatcher.disconnect();
-            return;
-        }
-        const echo = takeFreshEcho(handled);
-        if (echo === null)
-            return;
-        origin = null;
-        window.clearTimeout(holdTimer);
-        holdTimer = 0;
-        echoWatcher.disconnect();
-        try {
-            startFlight(echo, draft);
-        }
-        catch (error) {
-            // 时间轴创建失败时还没有落地回调，仍需放出真实消息并恢复队列。
-            settle();
-            dropHold(draft);
-            echo.removeAttribute(exports.FLYING_ATTRIBUTE);
-            throw error;
-        }
-    });
-    /**
-     * 挂上这一次的替身：色块（默认），或者整张卡片的克隆。
-     *
-     * 色块那条只量两次矩形、读几次样式，不克隆任何东西——提交那一帧主线程本来就被 dsh 占着，
-     * 一次整卡克隆加一次子树布局量在这里是要还的（见 `SlabSnapshot`）。
-     */
-    const mountDraft = (input, card) => {
-        if (readSlab()) {
-            const slab = (0, send_morph_1.snapshotSlab)(input, card);
-            return slab === null ? null : (0, send_morph_1.mountSlab)(slab, slab.box);
-        }
-        const snapshot = (0, send_morph_1.snapshotComposer)(input, card);
-        return snapshot === null ? null : (0, send_morph_1.mountGhost)(snapshot, snapshot.box);
-    };
-    /** 抓一次草稿起点：挂上替身。抓不到就当这一下不是提交——不动手永远安全。 */
-    const captureOrigin = (card) => {
-        if (!readEnabled() || !(card instanceof HTMLElement))
-            return;
-        const input = card.querySelector(dom_contract_1.COMPOSER_INPUT_SELECTOR);
-        if (!(input instanceof HTMLElement))
-            return;
-        // 空草稿不会提交出一条消息；量它只是白花一次快照。
-        if ((input.textContent ?? '').trim() === '')
-            return;
-        // 上一段还挂着（连按两次回车，或者上一次没等到回显）：先收掉再挂新的。**要在量快照之前**：
-        // 收掉的那一份正盖在卡片上，留着它量到的是叠了两层的样子。
-        releaseHold();
-        const frame = mountDraft(input, card);
-        if (frame === null)
-            return;
-        origin = card.closest(dom_contract_1.HERO_CONVERSATION_SELECTOR)
-            ? { ...frame, resume: scheduler_1.motion.pauseBackground() } : frame;
-        holdTimer = window.setTimeout(releaseHold, HOLD_MS);
-        echoWatcher.observe(document.body, { childList: true, subtree: true });
-    };
-    /**
-     * 提交的两条手动路径：输入框里按 Enter，和点主发送按钮。两个都早于 React 清空草稿，所以起点量得到。
-     * 按键按 dsh 的规则区分：展开态普通 Enter 换行、Ctrl/Cmd+Enter 发送，收起态两种 Enter 都发送；
-     * 非输入框焦点、IME、长按重复和展开开关都不碰快照。是不是真提交仍看回显。
-     */
-    const onKeyDown = (event) => {
-        if (!(event.target instanceof Element))
-            return;
-        const input = event.target.closest(dom_contract_1.COMPOSER_INPUT_SELECTOR);
-        if (input === null)
-            return;
-        const card = input.closest(dom_contract_1.COMPOSER_CARD_SELECTOR);
-        if (card === null)
-            return;
-        if (!(0, submit_gesture_1.isComposerSubmitEnter)(event, card.hasAttribute(COMPOSER_EXPANDED_ATTRIBUTE)))
-            return;
-        captureOrigin(card);
-    };
-    const onClick = (event) => {
-        if (!(event.target instanceof Element))
-            return;
-        const card = event.target.closest(dom_contract_1.COMPOSER_CARD_SELECTOR);
-        if (card === null)
-            return;
-        const button = event.target.closest("button");
-        if (button === null || button.closest(dom_contract_1.COMPOSER_CARD_SELECTOR) !== card)
-            return;
-        if (!(0, submit_gesture_1.isComposerSubmitButton)(button))
-            return;
-        captureOrigin(card);
-    };
-    document.addEventListener('keydown', onKeyDown, true);
-    document.addEventListener('click', onClick, true);
-    return () => {
-        motionScope.dispose();
-        document.removeEventListener('keydown', onKeyDown, true);
-        document.removeEventListener('click', onClick, true);
-        releaseHold();
-        rowWatcher.disconnect();
-        settle();
-    };
+const TURN_PROCESS_CONTROL_SELECTOR = "button[data-turn-process]";
+function shouldCollapseTurnProcessControl(control) {
+    return !control.disabled && control.getAttribute("aria-expanded") === "true";
 }
-/**
- * 把终点动了多少补到替身的最外层上。
- *
- * 回显换成正式行时终点会跳动。按两轴各自的进度补偿，只移动终点，不带走输入卡片处的起点。
- */
-function followTarget(value, progress) {
-    const bubble = value.bubble;
-    if (bubble === null)
-        return;
-    const box = bubble.getBoundingClientRect();
-    // 行被摘走、新的还没挂上时，量到的是一个已经不在文档里的盒子（全 0）。停住不补，
-    // 比把替身甩到左上角强——下一帧 observer 认到新行就接上了。
-    if (box.width === 0)
-        return;
-    const shiftX = (box.left - value.targetAt.left) * (0, send_morph_1.morphProgress)(progress);
-    const shiftY = (box.top - value.targetAt.top) * (0, send_morph_1.riseProgress)(progress);
-    if (shiftX === value.shiftedX && shiftY === value.shiftedY)
-        return;
-    value.shiftedX = shiftX;
-    value.shiftedY = shiftY;
-    value.morph.wrapper.style.transform = 'translate(' + shiftX + 'px, ' + shiftY + 'px)';
-}
-/**
- * 取一条还没认过的回显行。
- *
- * 一批里只认最新的一条（`querySelectorAll` 是文档序），其余的也一并记下——否则它们会在后面的帧
- * 里被当成新的，跟着再飞一次。
- */
-function takeFreshEcho(handled) {
-    const fresh = [];
-    for (const echo of document.querySelectorAll(ECHO_SELECTOR)) {
-        if (!handled.has(echo))
-            fresh.push(echo);
-    }
-    if (fresh.length === 0)
-        return null;
-    for (const echo of fresh)
-        handled.add(echo);
-    const latest = fresh.at(-1);
-    return latest instanceof HTMLElement ? latest : null;
-}
-/** 此刻该藏的那一条：回显还在就是它，回显被换掉之后就是正式那一行。 */
-function currentRow(previous) {
-    const echo = document.querySelector(ECHO_SELECTOR);
-    if (echo instanceof HTMLElement && echo !== previous)
-        return echo;
-    const row = lastUserRow();
-    return row === previous ? null : row;
-}
-/** 聊天流里最后一条用户行。 */
-function lastUserRow() {
-    const rows = document.querySelectorAll(USER_ROW_SELECTOR);
-    const last = rows.item(rows.length - 1);
-    return last instanceof HTMLElement ? last : null;
-}
-/**
- * 一行用户消息里真正画了底色的那一个元素，也就是气泡。
- *
- * 不能认死层数：回显行自己就是气泡那一行（`data-submission-echo` 挂在 `.userRow` 上），而正式行
- * 外面还套着一层流块容器——两边的深度差一层。所以从这一行往下按层找，谁先画了底色就是谁；附件行
- * 与引用摘要都没有底色，会被跳过。0.4.1-alpha.2 的 fit 气泡把底色挪进内层，透明外层同样跳过，
- * 落在真正画了底色的那块上。
- */
-function findBubble(row) {
-    const queue = Array.from(row.children);
-    while (queue.length > 0) {
-        const node = queue.shift();
-        if (node === undefined)
-            break;
-        if (node instanceof HTMLElement && (0, send_morph_1.alphaOf)(getComputedStyle(node).backgroundColor) > 0)
-            return node;
-        for (const child of node.children)
-            queue.push(child);
-    }
-    return null;
-}
-/**
- * 这一批 DOM 变化里有没有碰用户行或回显行。
- *
- * 只看增删节点**自己**：两个属性都挂在行元素身上，认行不必往下找子树——长会话里往下找一次
- * 就是几千个节点。
- */
-function touchesUserRow(records) {
-    for (const record of records) {
-        for (const node of record.addedNodes) {
-            if (isRowNode(node))
-                return true;
-        }
-        for (const node of record.removedNodes) {
-            if (isRowNode(node))
-                return true;
-        }
-    }
-    return false;
-}
-/** 一个节点自己、或者它带进来的那棵子树里，有没有用户行或回显行。 */
-function isRowNode(node) {
-    return node instanceof HTMLElement
-        && (node.matches(ROW_SELECTOR) || node.querySelector(ROW_SELECTOR) !== null);
-}
-/** 色块替身的开关键：值为 `0` 时退回克隆整张卡片。 */
-const SLAB_KEY = 'dsh-chat-ux:send-slab';
-/** 色块替身开着没有。读不到 localStorage（隐私模式会抛）时按开着算。 */
-function readSlab() {
-    try {
-        return window.localStorage.getItem(SLAB_KEY) !== '0';
-    }
-    catch {
-        return true;
-    }
-}
-/**
- * 起终点还在同一屏里吗。
- *
- * 一屏的尺度现读视口的那一维（兜底见 `FLIGHT_LIMIT_FLOOR_PX`）：两个盒子还落在同一屏里，这段飞行
- * 就看得见；有一头已经飞出屏外，替身会消失在屏幕边上、读者只看到消息凭空出现——那就不飞。
- */
-function sameScreen(start, end, viewportExtent) {
-    return Math.abs(start - end) <= Math.max(FLIGHT_LIMIT_FLOOR_PX, viewportExtent);
-}
-    };
-
-    __registry["chat/send-flight/send-morph.js"] = function (module, exports, require) {
-"use strict";
-/**
- * 发送气泡的形变：把输入卡片克隆、预先算好形状与文字层，再交给合成器从卡片收成气泡。
- *
- * 位移、形状、颜色和字层必须共用一条时间轴：任何一条单独跑快，卡顿时右边缘都会越出消息列。
- * clip-path 与 background-color 上不了合成器；形状走壳的 scale，内容用反向 scale 抵消。
- *
- * 替身就是真卡片那一棵子树：克隆带着它自己的 class 与 `data-*`，dsh 的规则照样命中，只补一层
- * 阶段属性（见 `STAGE_ATTRIBUTES`）让那几条以祖先为条件的规则也成立。真卡片在飞行期间整个藏着，
- * 所以替身不必退而求其次去画一份平替：底色与盒内阴影全都由克隆自己画。
- */
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.RISE_DELAY = exports.RISE_OMEGA = exports.FLIGHT_MS = void 0;
-exports.textFrameOf = textFrameOf;
-exports.snapshotComposer = snapshotComposer;
-exports.pixel = pixel;
-exports.alphaOf = alphaOf;
-exports.snapshotSlab = snapshotSlab;
-exports.mountGhost = mountGhost;
-exports.startMorph = startMorph;
-exports.mountSlab = mountSlab;
-exports.morphProgress = morphProgress;
-exports.riseProgress = riseProgress;
-exports.timeAtRise = timeAtRise;
-exports.springProgress = springProgress;
-/**
- * 整段飞行时长（毫秒）。只留开关，不开放时长。
- *
- * 改它时同步重算 `文档/业务/发送动效.md` 的一帧对照表；兜底定时器按 FLIGHT_MS + RESCUE_MARGIN_MS 走。
- */
-exports.FLIGHT_MS = 350;
-/**
- * 位移与形变共用的角频率。
- *
- * 两者必须同一条曲线、同一条时间轴，右边缘才始终落在起点和终点之间；单独调快位移会让未收窄的
- * 卡片越出消息列。取 7 是为了压住首帧位移，同时避免形变收尾时出现可见顿挫。
- */
-const ACROSS_OMEGA = 7;
-/**
- * 纵向弹簧的阻尼比，临界是 1。**落定那一下弹多少，全看这一个数**：过冲量是
- * `exp(-πζ/√(1-ζ²))`，所以越大越收敛，取 1 就完全不弹。
- */
-const RISE_DAMPING = 0.8;
-/**
- * 纵向弹簧的角频率。落点让位复用它，只另配阻尼比和时间窗。
- */
-exports.RISE_OMEGA = 7.5;
-/**
- * 纵向起步的延迟，占整段的比例。
- *
- * 延迟段只横移、不上升，接缝处弹簧速度为零；落点让位用同一延迟对齐两边进度。
- */
-exports.RISE_DELAY = 0.15;
-/**
- * 形变收尾的位置，占整段的比例。
- *
- * 越早收完，宽度越早退进列内，右边缘越安全；剩下的时间只留给上升与落定。
- */
-const MORPH_END = 0.45;
-/** 上面那几条常量的合订本：`readTuning` 的兜底值，也是每段飞行默认用的那一套。 */
-const DEFAULT_TUNING = {
-    acrossOmega: ACROSS_OMEGA,
-    riseDelay: exports.RISE_DELAY,
-    riseOmega: exports.RISE_OMEGA,
-    riseDamping: RISE_DAMPING,
-    morphEnd: MORPH_END,
-};
-/** 覆盖曲线参数用的 `localStorage` 键（见 `readTuning`）。 */
-const TUNING_KEY = 'dsh-chat-ux:send-flight';
-/** 这一段飞行正在用的参数；每段起飞前由 `readTuning()` 现读一次。 */
-let tuning = DEFAULT_TUNING;
-/**
- * 起手格那块底的**变量名**，不是色值：发送替身起手格的底色，深浅两档各一份。
- *
- * 深浅两档写在样式表里（见 `send-flight-styles.ts` 的 `SLAB_FILL_VARIABLE` / `SLAB_SHEEN_VARIABLE`），由 dsh 自己的
- * `body[data-ds-dark-theme]` 切开。替身挂在 `ghostHost()` 也就是 `body` 下，变量直接继承得到，切主题
- * 时 CSS 自己重算——这里不读 DOM、也不装观察器。
- *
- * **写变量名而不是色值的原因**在浅色里看不出来：挂上时 `opacity` 只有 `SLAB_HOLD_OPACITY`，读者看不见；
- * 起飞那一刻显形，同一帧 `tint` 还是全透明，屏幕上是整块底本身——底色要是浅白，深色模式下就是一道白闪。
- */
-const SLAB_FILL_VAR = 'var(--dsh-chat-ux-slab-fill, rgba(247, 247, 250, 0.85))';
-/**
- * 起手格两端那两片极淡的色，横着铺：左端偏蓝、右端偏紫，中间完全透明。同样只认变量。
- *
- * 这是一条四停渐变；卡片又宽又扁，横向的两端色读起来就是它的「对角」，
- * 少了这一层，起手格会是一块平涂的灰白。括号外那个兜底是空的：变量缺席时整层渐变作废，底还在。
- */
-const SLAB_SHEEN_VAR = 'var(--dsh-chat-ux-slab-sheen, none)';
-/**
- * 色块挂着等回显时的不透明度。
- *
- * 那一百来毫秒里读者盯着的应该是**输入框本身**——占位文字、按钮、描边一样不少。替身不透明地盖在
- * 上面，看起来就是「输入框没了」。所以它挂上时几乎透明（不取 0：真为 0 时浏览器会把这一层整个
- * 跳过绘制，起飞那一刻又要重新栅格化），起飞时才显形（见 `startSlab`）。
- */
-const SLAB_HOLD_OPACITY = '0.01';
-/**
- * 内容反向缩放的除数下限（**像素**）。`visible` 被右边缘那道夹子夹到 0 时，倒数会算出 `Infinity`——
- * 那几帧壳本来就什么都看不见（缩放是 0），给个半像素的下限只为让关键帧里是一个有限数。
- */
-const MIN_REVERSE_DIVISOR = 0.5;
-/**
- * 圆角补偿里的缩放下限（**比值**）。和上面那个不是一回事，别拿来顶替：壳收到最窄时纵轴缩放约 0.45，
- * 拿 0.5 当比例下限会把补偿算少，圆角在竖直方向被压扁——实测视觉半径从 20 掉到 17.96px，归一那一帧
- * 再跳回 20。这里只需要挡住 0，取一个远小于任何真实缩放的数。
- */
-const MIN_CORNER_SCALE = 0.02;
-/**
- * 归一那一帧，画面上的圆角与终态差多少（水平 + 垂直，像素）才值得补一段过渡。
- *
- * 没卡过时两者本来就相等，剩下的是浮点噪声；卡过才差得出几像素到十几像素。
- */
-const CORNER_SNAP_PX = 2;
-/** 卡顿留下的那个椭圆收回正圆用的时长。短到看不出「角在动」，长到不像一帧的跳。 */
-const CORNER_RECOVER_MS = 110;
-/**
- * 相邻两次帧回调之间进度差多少才算「主线程卡过」。
- *
- * 摊到 300 ms 的整段上：60 fps 一帧是 0.056、**30 fps 一帧就到了 0.111**。阈值取 0.15（45 ms）——
- * 低于它只当是帧率低或抖动，不补过渡，否则那段收拢会在低帧率的机器上每一次飞行都播一遍。
- */
-const CORNER_STALL_GAP = 0.15;
-/**
- * 起播后第一帧，动画的时间比墙钟快多少（毫秒）才值得把时间轴退回去（见 `Morph.alignStart`）。
- *
- * 一帧是十六点七毫秒，正常起跑两边最多差一帧的零头；取 24（一帧半）留出抖动，又不至于把真错位漏掉。
- */
-const ALIGN_TOLERANCE_MS = 24;
-/** 整段均匀采样。默认弹簧只算一次，开发时覆盖曲线参数才需要临时重算。 */
-const SAMPLES = 60;
-const DEFAULT_PATH = samplePath();
-function samplePath() {
-    return Array.from({ length: SAMPLES + 1 }, (_, step) => {
-        const u = step / SAMPLES;
-        return { u, m: morphProgress(u), rise: riseProgress(u) };
-    });
-}
-/** 工具栏在形变进度走到这里时收完、淡完（五十五毫秒上下）。比形状早：多出来的东西先走，剩下的才是气泡。 */
-const CHROME_GONE_AT = 0.8;
-/** 工具栏收到最小时的缩放。不收到零：它是淡掉的，缩放只负责「往角里退」的那个方向感。 */
-const CHROME_MIN_SCALE = 0.55;
-/** 光晕（卡片的阴影与描边）在形变进度走到这里时淡完。气泡没有阴影，比工具栏晚一点走。 */
-const HALO_GONE_AT = 0.9;
-/** 输入框那份草稿克隆最晚亮到这里就换成气泡的写法：引用、技能那些小块在两边的样式不一样。 */
-const DRAFT_HANDOFF_AT = 0.5;
-/** 行高分档的粒度。多行时行距从 24 走到 22，每半像素一档。 */
-const LINE_HEIGHT_STEP = 0.5;
-/**
- * 字最多分几层。折行在一串离散的宽度上变化，一段很长的正文可能变上几十次，每一层都是一张合成层
- * 纹理；超过这个数就把最短的那些段并进前一段——少几次重排，读者看不出来。
- */
-const MAX_TEXT_LAYERS = 14;
-/**
- * 从卡片那里继承下来、克隆必须带上的普通属性。自定义属性在 `snapshotComposer` 里另取一遍。
- *
- * **`font-size` 与 `line-height` 必须在。** dsh 给输入区定的字号挂在**祖先**的选择器上（hero 态一条、
- * 会话态一条），克隆一离开那条链，这两项就直接掉回 body 的 16px：实测逐路径对齐 37 对元素，有
- * **26 对字号对不上**（卡片 15px 对替身 16px，输入面 14px/24px 对 16px/26px）。这一条不需要任何人
- * 动样式，**每一段飞行都在发生**。
- *
- * 抄在外壳上不会夺走克隆里自己写死的字号：直接命中的规则赢过继承，所以只有那些**没写死**、本来
- * 靠祖先传下来的元素会被兜住——正是要兜的那批。
- */
-const INHERITED_PROPERTIES = [
-    'color', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch', 'font-feature-settings',
-    'font-variation-settings', 'font-kerning', 'line-height', 'letter-spacing', 'word-spacing', 'text-rendering',
-    '-webkit-font-smoothing', 'direction',
-];
-/** 字层要从气泡身上抄的排字属性：少抄一条，折行或字形就会和真实气泡对不上。 */
-const TEXT_PROPERTIES = [
-    'color', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch', 'font-feature-settings',
-    'font-variation-settings', 'font-kerning', 'letter-spacing', 'word-spacing', 'text-rendering',
-    '-webkit-font-smoothing', 'direction', 'text-align', 'text-transform', 'text-indent', 'tab-size',
-    'white-space', 'word-break', 'overflow-wrap', 'line-break', 'hyphens',
-];
-/**
- * 插入符那一层。`scrub` 会把它整块从克隆里摘掉：替身里没有 Lexical 的运行时，留着只会多一个会动的框。
- */
-const CARET_LAYER_SELECTOR = '[data-chat-ux-caret-layer]';
-/**
- * 卡片祖先链上的阶段属性。替身离开真实祖先链之后，把卡片此刻所处的阶段补到一层上，
- * 让依赖祖先条件的规则也能命中。
- */
-const STAGE_ATTRIBUTES = ['data-phase', 'data-content-phase'];
-/**
- * 克隆里要摘掉的标记：它们是 dsh（和本插件）拿来找输入框的，替身不能被找成输入框。
- *
- * **样式钩子不摘。** 属性选择器是精确匹配属性名的，`[data-composer-card]` 这样的规则除了留属性
- * 没有第二条路——留或不留，就是它命中或不命中。留下的代价量过：
- *
- *   `document.querySelector` 取**文档序第一个**，而替身永远挂在文档最后（见 `startMorph`），
- *   真卡片与真输入框都在它前面；dsh 自己那几处认卡片（`ModelSelect`、`MenuView`、
- *   `FeedbackDialog`、`AgentPresetSeat`）要么从真节点往上 `closest`，要么取文档序第一个，
- *   两条路都够不到替身。而替身只活 `FLIGHT_MS`，`wrapper` 上还写着 `inert`：里面的东西既拿不到
- *   焦点，也进不了无障碍树。收益是 dsh 与同页别的插件写在这几个属性上的规则在替身上照常生效。
- *
- * 所以下面留下的三个是**样式钩子**：`data-composer-card`、`data-composer-input`、
- * `data-input-scroll`（它们从清单里删掉了，不是被忽略）。而 `id` 必须摘——文档里多一个同 id 的
- * 节点，`getElementById`、`label[for]`、页内锚点全会认错人，这是兜不了底的坏；`contenteditable`
- * 与 `tabindex` / `autofocus` 是可编辑性与焦点序，不是外观；`data-lexical-editor` 与
- * `data-chat-ux-caret` 是两套运行时的把手（Lexical 的编辑器根、本插件插入符的让位标记），替身
- * 里没有对应的运行时，留着只会让找的人认错。
- */
-const IDENTITY_ATTRIBUTES = [
-    'id', 'contenteditable', 'data-lexical-editor', 'data-chat-ux-caret', 'tabindex', 'autofocus',
-];
-/**
- * 输入框里那块字站在哪儿：相对卡片边框盒的左、上、右各多远，行高多少。
- *
- * 两条替身路线共用它。色块那条**没有草稿克隆**，起手格的文字是气泡自己的写法，但站位仍取输入框的——
- * 读者按下回车时，字看起来还长在原地，只是换了一套排字。
- */
-function textFrameOf(input, box) {
-    const style = getComputedStyle(input);
-    const inputBox = input.getBoundingClientRect();
-    return {
-        left: inputBox.left - box.left + input.clientLeft + pixel(style.paddingLeft),
-        top: inputBox.top - box.top + input.clientTop + pixel(style.paddingTop),
-        right: box.right - (inputBox.right - pixel(style.borderRightWidth) - pixel(style.paddingRight)),
-        lineHeight: pixel(style.lineHeight),
-    };
-}
-/**
- * 抓一次输入卡片：几何、阴影、阶段属性，以及整张克隆。
- *
- * 必须在提交的捕获阶段调——那时草稿还在。量的都是布局已经结算好的东西，克隆也只是一次
- * `cloneNode`，放在读者按下回车的那一刻不会让它等。
- */
-function snapshotComposer(input, card) {
-    const box = card.getBoundingClientRect();
-    if (box.width === 0 || box.height === 0)
-        return null;
-    const scroll = input.closest('[data-input-scroll]');
-    if (scroll === null || scroll.parentElement !== card)
-        return null;
-    const cardStyle = getComputedStyle(card);
-    const fill = flattenColor(cardStyle.backgroundColor, behindColorOf(card));
-    const shadow = splitShadow(cardStyle.boxShadow);
-    const text = textFrameOf(input, box);
-    // 卡片里哪几块是要收走的：有面积、又不是草稿区。横跨整张卡片、里面分成好几组的那一块是工具栏，
-    // 按组拆开——左右两组要各自贴着自己那一边的角走。`display: contents` 的座位自己没有盒子，往里找。
-    const paths = [];
-    const rectOf = (element) => {
-        const r = element.getBoundingClientRect();
-        return [r.left - box.left, r.top - box.top, r.width, r.height];
-    };
-    const collect = (element, path) => {
-        const [, , width, height] = rectOf(element);
-        if (width * height === 0) {
-            if (getComputedStyle(element).display !== 'contents')
-                return;
-            Array.from(element.children).forEach((child, index) => {
-                collect(child, [...path, index]);
-            });
-            return;
-        }
-        const groups = Array.from(element.children).filter((child) => {
-            const [, , w, h] = rectOf(child);
-            return w * h > 0;
-        });
-        if (width >= box.width * 0.9 && groups.length >= 2) {
-            Array.from(element.children).forEach((child, index) => {
-                const rect = rectOf(child);
-                if (rect[2] * rect[3] > 0)
-                    paths.push({ path: [...path, index], rect });
-            });
-            return;
-        }
-        paths.push({ path, rect: rectOf(element) });
-    };
-    Array.from(card.children).forEach((child, index) => {
-        if (child !== scroll)
-            collect(child, [index]);
-    });
-    // 继承环境：字体、字号、颜色，以及卡片身上那些自定义属性。克隆离开原来的父链，这些得跟着走，
-    // 否则字号掉回 body 的 16px、`var(--x)` 掉进 fallback。
-    const context = [];
-    for (const name of INHERITED_PROPERTIES)
-        context.push([name, cardStyle.getPropertyValue(name)]);
-    for (let index = 0; index < cardStyle.length; index += 1) {
-        const name = cardStyle[index];
-        if (name === undefined || !name.startsWith('--'))
+function collapseTurnProcessControls(controls) {
+    for (const control of controls) {
+        if (!shouldCollapseTurnProcessControl(control))
             continue;
-        context.push([name, cardStyle.getPropertyValue(name)]);
+        const scroller = control.closest(dom_contract_1.CONVERSATION_SCROLL_SELECTOR);
+        const scrollTop = scroller?.scrollTop ?? null;
+        control.click();
+        if (scroller !== null && scrollTop !== null && scroller.scrollTop !== scrollTop)
+            scroller.scrollTop = scrollTop;
     }
-    // 阶段属性：取最近的那一层就够了，等于真卡片此刻看到的值。
-    const stage = [];
-    for (const name of STAGE_ATTRIBUTES) {
-        const value = card.closest('[' + name + ']')?.getAttribute(name);
-        if (value !== null && value !== undefined)
-            stage.push([name, value]);
-    }
-    const clone = card.cloneNode(true);
-    if (!(clone instanceof HTMLElement))
-        return null;
-    scrub(clone);
-    // 这几条必须带 `!important`：克隆带着卡片自己的 class 与 `data-*`，dsh 自己的规则会命中它，
-    // 其中就有 `!important` 的定位那一类。行内 + `!important` 把定位与尺寸钉在起飞那一刻量到的值上。
-    pin(clone, [
-        ['position', 'absolute'],
-        ['left', '0px'],
-        ['top', '0px'],
-        ['right', 'auto'],
-        ['bottom', 'auto'],
-        ['margin', '0px'],
-        ['width', box.width + 'px'],
-        ['max-width', 'none'],
-        ['height', box.height + 'px'],
-        ['box-sizing', 'border-box'],
-        ['transform', 'none'],
-        ['float', 'none'],
-        // 底与阴影交给克隆自己：它带着卡片自己的 class 与 `data-*`，dsh 的规则在它身上照常
-        // 命中——真卡片在飞行期间藏着，替身画的就是它本身，不必再凑一份实色底的平替。盒内那几笔写进行内，
-        // 盒外那些留给光晕层（见 `halo`）。
-        ['box-shadow', shadow.inside === '' ? 'none' : shadow.inside],
-    ]);
-    const draft = clone.children[Array.from(card.children).indexOf(scroll)];
-    if (!(draft instanceof HTMLElement))
-        return null;
-    // 草稿区的高度钉死：hero 态的最小高度挂在祖先选择器上，克隆离开那条链就会塌，工具栏会跟着往上跑。
-    const scrollBox = scroll.getBoundingClientRect();
-    draft.style.height = scrollBox.height + 'px';
-    draft.style.minHeight = '0px';
-    draft.style.maxHeight = 'none';
-    const chrome = [];
-    for (const { path, rect } of paths) {
-        let element = clone;
-        for (const index of path)
-            element = element?.children[index];
-        if (element instanceof HTMLElement)
-            chrome.push({ element, rect });
-    }
-    return {
-        box,
-        radius: pixel(cardStyle.borderTopLeftRadius),
-        fill,
-        shadowInside: shadow.inside,
-        shadowOutside: shadow.outside,
-        stage,
-        clone,
-        draft,
-        draftScrollTop: scroll.scrollTop,
-        chrome,
-        text,
-        context,
-    };
 }
-/**
- * 把一条动画的 `finished` 变成「永远结算、永不拒绝」的 `Promise<void>`。
- *
- * 动画被 `cancel` 掉时 `finished` 是拒绝的，而取消在这里是正常收尾（落定、连发时收掉上一段）。
- * 不接住的话控制台里每次取消都留一条 unhandled rejection。
- */
-function settled(animation) {
-    return animation.finished.then(() => undefined, () => undefined);
-}
-/** 读一个长度值。读不出来当 0——位移偏一点点，也比整段不做要轻。 */
-function pixel(value) {
-    const parsed = Number.parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-}
-/** 一个计算后的颜色有多不透明。不认得的写法当 0：宁可不飞，也不画一块来路不明的色。 */
-function alphaOf(color) {
-    const parts = colorParts(color);
-    if (parts === null)
-        return 0;
-    return parts[3] ?? 1;
-}
-/** 抓一次色块快照：四次布局读、几次样式读，没有克隆、没有子树遍历。 */
-function snapshotSlab(input, card) {
-    const box = card.getBoundingClientRect();
-    if (box.width === 0 || box.height === 0)
-        return null;
-    const style = getComputedStyle(card);
-    const borderWidth = pixel(style.borderTopWidth);
-    return {
-        box,
-        radius: pixel(style.borderTopLeftRadius),
-        border: borderWidth > 0 ? borderWidth + 'px ' + style.borderTopStyle + ' ' + style.borderTopColor : '',
-        shadow: style.boxShadow === 'none' ? '' : style.boxShadow,
-        text: textFrameOf(input, box),
-    };
-}
-/**
- * 把替身挂到页面上，停在起手格，动画一条都不建。
- *
- * 这一步要发生在**提交那一刻**，而不是回声出现时：替身是刚插进文档的新子树，第一次栅格化要好几百
- * 毫秒（实测闲时提交时开头那两帧是 128 与 115 ms）。先挂上、让它在「按下回车到回声出现」这段空档里
- * 画完，起飞时就没有首次绘制那笔账。
- *
- * 位置与尺寸都取快照：那时真卡片正好停在那里，而它随即被藏起来，由替身接替它。
- */
-function mountGhost(snapshot, origin) {
-    const W0 = snapshot.box.width;
-    const H0 = snapshot.box.height;
-    const R0 = snapshot.radius;
-    const wrapper = document.createElement('div');
-    wrapper.setAttribute(GHOST_ATTRIBUTE, '');
-    wrapper.setAttribute('aria-hidden', 'true');
-    wrapper.inert = true;
-    wrapper.style.cssText = 'position:fixed;margin:0;width:0;height:0;pointer-events:none;z-index:' + GHOST_Z;
-    wrapper.style.left = origin.left + 'px';
-    wrapper.style.top = origin.top + 'px';
-    const mover = document.createElement('div');
-    mover.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;will-change:transform';
-    const halo = document.createElement('div');
-    halo.style.cssText = 'position:absolute;left:0;top:0;transform-origin:0 0;background:transparent;will-change:transform,opacity';
-    halo.style.width = W0 + 'px';
-    halo.style.height = H0 + 'px';
-    halo.style.borderRadius = R0 + 'px';
-    // 只画盒外那一半：盒内那几笔阴影长在克隆卡片自己身上，两层叠在同一处会加深。
-    halo.style.boxShadow = snapshot.shadowOutside;
-    const shell = document.createElement('div');
-    shell.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;transform-origin:0 0;will-change:transform';
-    shell.style.width = W0 + 'px';
-    shell.style.height = H0 + 'px';
-    for (const [name, value] of snapshot.context)
-        shell.style.setProperty(name, value);
-    // 壳既做**缩放**（形状）又做**裁**（overflow: hidden）。下面这层 scaler 与它逐格互为倒数
-    // ——壳缩小多少、内容就放大多少，内容的视觉尺寸与位置一个像素都不变，变的只有裁剪框。两层加位移
-    // 全是纯 transform，走同一条时间轴、同一块合成器：主线程被 dsh 占住时它们一起停在同一格上。
-    const scaler = document.createElement('div');
-    scaler.style.cssText = 'position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform';
-    scaler.style.width = W0 + 'px';
-    scaler.style.height = H0 + 'px';
-    // 起手显式写一次圆角：动画还 pending 的那一两帧按 offset 0 画，慢机器上不写会先露一次方盒子。
-    shell.style.borderRadius = R0 + 'px';
-    shell.appendChild(scaler);
-    // 阶段层：display: contents 不生成盒子，只把真卡片祖先链上的阶段属性带进来。
-    const stage = document.createElement('div');
-    stage.style.display = 'contents';
-    for (const [name, value] of snapshot.stage)
-        stage.setAttribute(name, value);
-    stage.appendChild(snapshot.clone);
-    scaler.appendChild(stage);
-    mover.appendChild(halo);
-    mover.appendChild(shell);
-    wrapper.appendChild(mover);
-    // 替身永远落在文档最后：document.querySelector 取文档序第一个，排在后面，认卡片、认输入框的
-    // 人才始终拿到真的那两个（留下的样式钩子见 IDENTITY_ATTRIBUTES）。
-    ghostHost().appendChild(wrapper);
-    // 克隆要进了文档才能滚到原来的位置。
-    if (snapshot.draftScrollTop > 0)
-        snapshot.draft.scrollTop = snapshot.draftScrollTop;
-    const frame = { wrapper, mover, halo, shell, scaler, snapshot, origin };
-    return { wrapper, origin, launch: (bubble, end) => startMorph(frame, bubble, end) };
-}
-/**
- * 起一段形变：把终点、采样、字层与全部动画补上。
- *
- * 起点是 frame.origin——替身挂上那一刻卡片所在的位置，此刻它已经在屏幕上停在那，**不能再挪**：
- * 再挪一次就是读者看到的那一下跳。
- *
- * 尺寸仍取快照：克隆就是按它排好的，外壳、草稿区、工具栏的相对位置全以它为尺子。
- */
-function startMorph(frame, bubble, end) {
-    if (end.width === 0 || end.height === 0)
-        return null;
-    const { snapshot, origin, mover, halo, shell, scaler, wrapper } = frame;
-    const style = getComputedStyle(bubble);
-    const W0 = snapshot.box.width;
-    const H0 = snapshot.box.height;
-    const W1 = end.width;
-    const H1 = end.height;
-    const R0 = snapshot.radius;
-    const R1 = pixel(style.borderTopLeftRadius);
-    const from = snapshot.text;
-    const to = {
-        left: bubble.clientLeft + pixel(style.paddingLeft),
-        top: bubble.clientTop + pixel(style.paddingTop),
-        right: pixel(style.borderRightWidth) + pixel(style.paddingRight),
-        lineHeight: pixel(style.lineHeight),
-    };
-    const boxWidth = Math.max(W0, W1);
-    const boxHeight = Math.max(H0, H1);
-    // 壳挂载时按快照的尺寸建（起手格要与真卡片逐像素重合），这里按落点一次改到位；改动发生在起飞
-    // 那一帧、动画还没起跑，读者看不到。
-    shell.style.width = boxWidth + 'px';
-    shell.style.height = boxHeight + 'px';
-    shell.style.borderRadius = cornerRadius(R0, W0 / boxWidth, H0 / boxHeight);
-    scaler.style.width = boxWidth + 'px';
-    scaler.style.height = boxHeight + 'px';
-    const dx = end.left - origin.left;
-    const dy = end.top - origin.top;
-    // 右边缘的硬上限：终点那条气泡的右边。曲线本身已经保证走不到它外头（见 `ACROSS_OMEGA`），这一道
-    // 夹子是留给「主线程卡住时形变落后于位移」这类意外的——真夹到了，也只是起点那几帧少画一条边。
-    const reach = end.right - origin.left;
-    // 这一段用哪一套参数：默认值，或者浏览器里那一份覆盖（见 `readTuning`）。现读一次，所以调完参数
-    // 发下一条消息就是新的，不必刷新页面。
-    tuning = readTuning();
-    const path = tuning === DEFAULT_TUNING ? DEFAULT_PATH : samplePath();
-    const samples = [];
-    for (const { u, m, rise } of path) {
-        const width = W0 + (W1 - W0) * m;
-        const left = from.left + (to.left - from.left) * m;
-        const right = from.right + (to.right - from.right) * m;
-        samples.push({
-            u,
-            m,
-            rise,
-            width,
-            // 位移把外框推到上限之外时，多出来的那一段不画。位移与形变走同一个 `m`（见 `travel`），
-            // 所以曲线本身已经把右边缘钉在 `[origin.right, end.right]` 里，这一项只是保险。
-            visible: Math.max(0, Math.min(width, reach - dx * m)),
-            height: H0 + (H1 - H0) * m,
-            // 圆角要等字撑高的那几格落定之后再算（见 `textWindows` 调用之后那段），这里先占个位。
-            radius: 0,
-            left,
-            top: from.top + (to.top - from.top) * m,
-            content: Math.max(1, width - left - right),
-            lineHeight: from.lineHeight + (to.lineHeight - from.lineHeight) * m,
-        });
-    }
-    // 字：先在沿途每个宽度上排一遍，再按「折行一样、行高一档」归段。第一段是克隆卡片里那份草稿
-    // 自己，其余每段一层。
-    const bottomPadding = pixel(style.paddingBottom) + pixel(style.borderBottomWidth);
-    const [draftWindow, ...bubbleWindows] = textWindows(bubble, style, samples, to.lineHeight, bottomPadding, true);
-    // 半径 = **可见区短边的一半 × 圆度**，圆度从 `2R0/短边` 走到 `2R1/短边`；半径因此总是跟着区域
-    // 一起收，两端精确还原真实值（起手与真卡片逐点一致，落定就是气泡自己的圆角）。
-    //
-    // **圆度用进度的平方根插值，不是线性。** 这是一次量出来的取舍：卡顿冻住的是 `border-radius` 的
-    // 写入值，形状却在合成器上继续收——而**圆度在冻结期间保持不变**（写入值除以缩放，分子分母按两个
-    // 方向各自的缩放比走，正好约掉）。所以冻结那一刻圆度越高，回来时看到的那个椭圆就越接近气泡自己
-    // 的角。平方根让圆度在前段抬得快：30 ms 时 75%（线性只有 64%）。四种卡顿跨度逐一比过，平方根
-    // 的「离 20×20 差多少」都比线性小一到两成——30 ms 冻到 90 ms 是 14.7 对 18.3，60 ms 冻到 90 ms
-    // 给的是 13.4×20.4，垂直方向正好贴上气泡的圆弧。中段仍是圆角矩形（75% 圆度），不是胶囊。
-    //
-    // 把半径压成一个恒定值会让卡顿椭圆更小，但离终点的角更远、跳变更大；这里优先保留终点形状。
-    //
-    // **两端都夹在短边的一半以内**：圆度不超过 1，半径就不会撞上浏览器那条「半径之和超过边长就等比
-    // 缩小所有角」的静默规则——那条规则一接管，这条曲线说什么都不算了，极窄的气泡上还会连水平方向
-    // 一起缩。
-    //
-    // **必须在 `textWindows` 之后算**：多行时字会把外框撑高（那里写 `sample.height`），短边跟着变，
-    // 早算一步就会在归一那一帧对不上。
-    const shortStart = Math.min(W0, H0);
-    const shortEnd = Math.min(W1, H1);
-    const shareStart = shortStart > 0 ? Math.min(1, (2 * R0) / shortStart) : 0;
-    const shareEnd = shortEnd > 0 ? Math.min(1, (2 * R1) / shortEnd) : 0;
-    for (const sample of samples) {
-        const shortSide = Math.min(sample.visible, sample.height);
-        const share = shareStart + (shareEnd - shareStart) * Math.sqrt(sample.m);
-        sample.radius = (shortSide / 2) * share;
-    }
-    const layers = bubbleWindows.map((window) => {
-        const layer = textLayer(bubble, style);
-        layer.style.width = window.width + 'px';
-        layer.style.lineHeight = window.lineHeight + 'px';
-        scaler.appendChild(layer);
-        return { layer, window };
-    });
-    const timing = { duration: exports.FLIGHT_MS, easing: 'linear', fill: 'forwards' };
-    const animations = [];
-    const run = (element, frames) => {
-        const animation = element.animate(frames, timing);
-        animations.push(animation);
-        return animation;
-    };
-    const between = (windowFrom, windowUntil, frame, stride = 1) => betweenFrames(samples, windowFrom, windowUntil, frame, stride);
-    // 位移交给**合成器**：一整段 `transform` 关键帧。它与形状走同一条时间轴（同一个 `FLIGHT_MS`、同一批
-    // `offset`），所以「一起走、一起停」是时间轴的保证，不是时序上的巧合。左边从卡片的左边走到气泡的
-    // 左边，右边由宽度决定，两条边都单调。
-    // 纵向过冲按行程等比缩放，短距离不补最小弹跳。
-    const travel = run(mover, samples.map(sample => ({
-        offset: sample.u,
-        transform: 'translate(' + dx * sample.m + 'px, ' + dy * sample.rise + 'px)',
-    })));
-    // 形状：壳缩到这一刻真正画得出来的那一段。原来这里是 `clip-path: inset(...)`，它**上不了合成器**
-    // ——读者在慢机器上抓到过「位移在合成器上继续走、裁剪冻在主线程」，一整张卡片被平移出消息列。
-    // `sample.visible` 是右边缘那道夹子，`sample.m` 与位移逐格同源，右边缘的等式因此成立。
-    const shape = run(shell, between(0, tuning.morphEnd, sample => ({
-        transform: 'scale(' + sample.visible / boxWidth + ', ' + sample.height / boxHeight + ')',
-    })));
-    // 内容的反向缩放：与壳逐格互为倒数，视觉上正好抵消。下限 `MIN_REVERSE_DIVISOR` 挡住 `visible` 被
-    // 夹到 0 时的除零——那几帧壳本来就什么都看不见。
-    const inverse = run(scaler, between(0, tuning.morphEnd, sample => ({
-        transform: 'scale(' + boxWidth / Math.max(sample.visible, MIN_REVERSE_DIVISOR) + ', '
-            + boxHeight / Math.max(sample.height, MIN_REVERSE_DIVISOR) + ')',
-    })));
-    // 圆角**必须长在壳上**，不能挂到里面那层：可见区的右边缘是壳裁出来的，挂在内层就只有左边圆、
-    // 右边缘是直角（读者一眼就看出来了）。它不可合成，所以单独一段动画、留在主线程——和几何那段分开，
-    // 壳的 `transform` 照样在合成器上。卡顿时半径停在旧值、形状却继续在合成器上收，两者的比例会散
-    // （宽收到 404 px 时圆角冻在 23.5 px，等缩到 44 高，那 23.5 px 就是满圆）。这是留在主线程的固有
-    // 代价，只能靠「半径本身跟着短边走」把错拍压到最小。
-    // 壳是**非均匀**缩放的（宽收得比高快），半径不补的话会被压成椭圆，所以逐格按缩放除回去。
-    //
-    // **采样密度要与形状同格**：半径现在随短边逐格变，隔一格取一格会让这条折线与缩放那条错开，
-    // 中段能看见角比轮廓早一格到位。
-    const corners = run(shell, between(0, tuning.morphEnd, sample => ({
-        borderRadius: cornerRadius(sample.radius, sample.visible / boxWidth, sample.height / boxHeight),
-    })));
-    /** 壳归一了没有（见 `compact`）。 */
-    let normalized = false;
-    /**
-     * 上一次帧回调看到的进度。
-     *
-     * 主线程被占住时 `tick` 不跑，这个值就停在卡顿前那一格上——而圆角的写入值也正是冻在那一格。
-     * `compact` 靠它与当前 `u` 的差认出「这一帧之前卡了多久」。
-     */
-    let lastTickU = null;
-    /**
-     * 形变段走完之后把壳**归一**：布局尺寸换成那一刻的可视尺寸，两级缩放一起归 1。
-     *
-     * 不归一的话，内容会长期留在「放大再缩回」的路径上（结尾处反向放大到 5.9 倍），光栅化按放大后的
-     * 尺寸做，字就越发虚。归一那一帧里「宽度从 `boxWidth` 改成 `visible`」与「缩放从 `visible / boxWidth`
-     * 归到 1」是等价的（`boxWidth × visible / boxWidth = visible`），所以视觉不跳。
-     *
-     * **必须把两条动画 `cancel` 掉**：它们 `fill: forwards`，会一直按最后一帧写着 `transform`，行内那两条
-     * 归 1 压不过动画。取消之后属性回落到行内，正好是归一后的样子。
-     *
-     * 取的是形变段末尾那一格，不是最后一个采样点：形变收尾之后宽度不再变，但字撑高的那几格可能把外框
-     * 改高，拿整段末尾去比就会在归一时跳一下。
-     *
-     * 圆角在这之前已经是**视觉半径**（按那一格的可见短边算出来的，见 `textWindows` 之后那段）；归一
-     * 之后壳的布局尺寸就是可见尺寸，同一把尺子，直接写回去即可。
-     */
-    const compact = (u) => {
-        if (normalized)
+function installSessionSwitchTurnFold(defersCollapse) {
+    let sessionId = readMainSessionId();
+    let timer = 0;
+    const collapse = () => {
+        timer = 0;
+        if (defersCollapse())
             return;
-        const stalledAt = lastTickU;
-        lastTickU = u;
-        if (u < tuning.morphEnd)
-            return;
-        const final = samples.find(sample => sample.u >= tuning.morphEnd) ?? samples.at(-1);
-        const before = samples.find(sample => sample.u >= (stalledAt ?? 0)) ?? samples[0];
-        if (final === undefined || before === undefined)
-            return;
-        normalized = true;
-        // 卡顿跨过这一帧时，圆角停在**上一帧**那一格的补偿值上，而形状已经收到终点——直接换成
-        // `final.radius` 就是一次硬跳（读者报的「快落地时突然变成正确圆角」）。要补的正是这一下。
-        //
-        // **不读样式**：`getComputedStyle` 会按动画的 `currentTime` 采样，读到的永远是「这一帧该有的
-        // 值」，读不回冻结的那个。改成用进度差推算——卡顿时`tick` 不跑，`lastTickU` 就停在卡顿前那一格。
-        const stalled = stalledAt !== null && u - stalledAt > CORNER_STALL_GAP;
-        // 冻结那一格的补偿值换算到终点的尺寸上，就是此刻画面上那个椭圆。
-        const frozenHorizontal = before.radius * (final.visible / Math.max(before.visible, 1));
-        const frozenVertical = before.radius * (final.height / Math.max(before.height, 1));
-        shape.cancel();
-        inverse.cancel();
-        corners.cancel();
-        shell.style.width = final.visible + 'px';
-        shell.style.height = final.height + 'px';
-        shell.style.transform = 'none';
-        scaler.style.transform = 'none';
-        shell.style.borderRadius = final.radius + 'px';
-        if (!stalled)
-            return;
-        const off = Math.abs(frozenHorizontal - final.radius) + Math.abs(frozenVertical - final.radius);
-        if (off < CORNER_SNAP_PX)
-            return;
-        // 归一之后壳的缩放是 1，`border-radius` 就是视觉半径：先摆回卡顿留下的那个椭圆，再用一小段收回
-        // 正圆。一帧的跳变成一瞬的舒展，而且**只在真卡过的时候才播**。
-        shell.animate([
-            { borderRadius: frozenHorizontal + 'px / ' + frozenVertical + 'px' },
-            { borderRadius: final.radius + 'px' },
-        ], { duration: CORNER_RECOVER_MS, easing: 'ease-out' });
-    };
-    // 光晕挂在壳**外面**，壳的 `overflow: hidden` 裁不到它——它的阴影会画到可见右边缘之外（实测每一帧
-    // 都越过列右 24 px）。缩放按「外框 + 阴影扩散」算，阴影的外沿正好落在可见右边缘上。
-    const shadow = shadowSpread(snapshot.shadowOutside);
-    run(halo, between(0, tuning.morphEnd, sample => ({
-        transform: 'scale(' + sample.visible / (W0 + shadow) + ', ' + sample.height / (H0 + shadow) + ')',
-        opacity: String(Math.max(0, 1 - sample.m / HALO_GONE_AT)),
-    }), 2));
-    for (const piece of snapshot.chrome) {
-        const [x, y, width, height] = piece.rect;
-        // 贴着最近的那个角走：右半边的跟着右边，下半边的跟着底边，缩放也以那个角为原点。
-        const anchorRight = x + width / 2 > W0 / 2;
-        const anchorBottom = y + height / 2 > H0 / 2;
-        piece.element.style.transformOrigin = (anchorRight ? '100%' : '0%') + ' ' + (anchorBottom ? '100%' : '0%');
-        run(piece.element, between(0, tuning.morphEnd, (sample) => {
-            const gone = Math.min(1, sample.m / CHROME_GONE_AT);
-            const shiftX = anchorRight ? sample.visible - W0 : 0;
-            const shiftY = anchorBottom ? sample.height - H0 : 0;
-            return {
-                transform: 'translate(' + shiftX + 'px, ' + shiftY + 'px) scale(' + (1 - (1 - CHROME_MIN_SCALE) * gone) + ')',
-                opacity: String(1 - gone),
-            };
-        }, 2));
-    }
-    // 第一段字是输入框里那份草稿自己：它在克隆的卡片里原地待着，跟着内容区的起点平移。
-    const draftUntil = draftWindow === undefined ? 1 : draftWindow.until;
-    run(snapshot.draft, between(0, draftUntil, sample => ({
-        transform: 'translate(' + (sample.left - from.left) + 'px, '
-            + (sample.top - from.top + (sample.lineHeight - from.lineHeight) / 2) + 'px)',
-    })));
-    run(snapshot.draft, stepOpacity(0, draftUntil));
-    for (const { layer, window } of layers) {
-        run(layer, between(window.from, window.until, sample => ({
-            transform: 'translate(' + sample.left + 'px, ' + (sample.top + (sample.lineHeight - window.lineHeight) / 2) + 'px)',
-        })));
-        run(layer, stepOpacity(window.from, window.until));
-    }
-    return runningMorph(wrapper, travel, animations, compact);
-}
-/**
- * 替身最外层的层级。
- *
- * 替身是一层 fixed 的飞行贴片，必须盖过宿主的聊天区、输入区与浮层；取原来那个极大的值，
- * 不参与应用的常规层级。
- */
-const GHOST_Z = '2147483000';
-/**
- * 色块替身：只复刻卡片的尺寸、圆角与底色，一个内容元素都不复制。
- *
- * 这一版把「形变要画的东西」压到最低：一个方块加一层渐入的气泡色。它没有克隆子树，首次栅格化几乎
- * 不用花钱；全程只有 transform、opacity 与 border-radius 三条动画，前两条在合成器上。
- *
- * **两层，各管一件事**：外层只承接 `followTarget` 的补差平移（飞行期间落点自己会动几十像素），
- * 内层负责整段位移与形变。两层分开是必须的——补差每帧往行内写 `transform`，飞行那条是动画，
- * 写在同一个元素上时谁压谁全看动画处于 pending、running 还是刚结束，位置会在两处之间跳。
- */
-function mountSlab(snapshot, origin) {
-    const wrapper = document.createElement('div');
-    wrapper.setAttribute(GHOST_ATTRIBUTE, '');
-    wrapper.setAttribute('aria-hidden', 'true');
-    wrapper.inert = true;
-    wrapper.style.cssText = 'position:fixed;margin:0;width:0;height:0;pointer-events:none;z-index:' + GHOST_Z;
-    wrapper.style.left = origin.left + 'px';
-    wrapper.style.top = origin.top + 'px';
-    const mover = document.createElement('div');
-    mover.style.cssText = 'position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform';
-    mover.style.width = snapshot.box.width + 'px';
-    mover.style.height = snapshot.box.height + 'px';
-    mover.style.boxSizing = 'border-box';
-    mover.style.borderRadius = snapshot.radius + 'px';
-    // 底色与那两片渐变走 CSS 变量：深浅两档由 dsh 挂在 body 上的主题属性切开，JS 一个色值都不认
-    mover.style.backgroundColor = SLAB_FILL_VAR;
-    mover.style.backgroundImage = SLAB_SHEEN_VAR;
-    mover.style.opacity = SLAB_HOLD_OPACITY;
-    if (snapshot.border !== '')
-        mover.style.border = snapshot.border;
-    if (snapshot.shadow !== '')
-        mover.style.boxShadow = snapshot.shadow;
-    const tint = document.createElement('div');
-    tint.style.cssText = 'position:absolute;inset:0;border-radius:inherit;opacity:0';
-    mover.appendChild(tint);
-    // 字层挂在**色块里面**，跟着它一起被缩放：mover 是非均匀缩放的，字要视觉不变形就得再乘一层
-    // 倒数（见 `slabPlate`）。字是起飞那一刻才补的——那时才知道气泡排成什么样。
-    const frame = { wrapper, mover, tint, snapshot, origin };
-    wrapper.appendChild(mover);
-    ghostHost().appendChild(wrapper);
-    return { wrapper, origin, launch: (bubble, end) => startSlab(frame, bubble, end) };
-}
-/**
- * 色块替身的起飞：位置、形状、圆角、颜色与字层共用一条时间轴。
- *
- * 单行短消息复用回显已经排好的正文；需要沿途换行的消息才探测不同宽度，按折行和行高分层。
- * 字层在起飞前排好，途中只动 transform 和 opacity。
- */
-function startSlab(frame, bubble, end) {
-    if (end.width === 0 || end.height === 0)
-        return null;
-    const { wrapper, mover, tint, snapshot, origin } = frame;
-    const style = getComputedStyle(bubble);
-    const W0 = snapshot.box.width;
-    const H0 = snapshot.box.height;
-    const W1 = end.width;
-    const H1 = end.height;
-    const R0 = snapshot.radius;
-    const R1 = pixel(style.borderTopLeftRadius);
-    const dx = end.left - origin.left;
-    const dy = end.top - origin.top;
-    const from = snapshot.text;
-    const to = {
-        left: bubble.clientLeft + pixel(style.paddingLeft),
-        top: bubble.clientTop + pixel(style.paddingTop),
-        right: pixel(style.borderRightWidth) + pixel(style.paddingRight),
-        lineHeight: pixel(style.lineHeight),
-    };
-    const bottomPadding = pixel(style.paddingBottom) + pixel(style.borderBottomWidth);
-    const color = style.backgroundColor;
-    tuning = readTuning();
-    const path = tuning === DEFAULT_TUNING ? DEFAULT_PATH : samplePath();
-    const samples = path.map(({ u, m, rise }) => {
-        const width = W0 + (W1 - W0) * m;
-        const left = from.left + (to.left - from.left) * m;
-        const right = from.right + (to.right - from.right) * m;
-        return {
-            u,
-            m,
-            rise,
-            width,
-            visible: width,
-            height: H0 + (H1 - H0) * m,
-            radius: 0,
-            left,
-            top: from.top + (to.top - from.top) * m,
-            content: Math.max(1, width - left - right),
-            lineHeight: from.lineHeight + (to.lineHeight - from.lineHeight) * m,
-        };
-    });
-    // 终点已排成一行且沿途只会更宽，直接使用宿主的排版，不挂离屏探针。
-    // 多行或反向变宽仍逐段计算折行，并按文字高度撑开外框。
-    const contentHeight = H1 - to.top - bottomPadding;
-    const contentWidth = W1 - to.left - to.right;
-    const singleLine = to.lineHeight > 0 && contentHeight > 0 && contentHeight <= to.lineHeight + 1
-        && contentWidth > 0 && W0 - from.left - from.right >= contentWidth;
-    const windows = singleLine
-        ? [{ from: 0, until: 1, width: contentWidth, lineHeight: to.lineHeight }]
-        : textWindows(bubble, style, samples, to.lineHeight, bottomPadding, false);
-    // 圆度与克隆那一版同一套：从卡片自己的走到气泡自己的，按进度的平方根插值。
-    const shortStart = Math.min(W0, H0);
-    const shortEnd = Math.min(W1, H1);
-    const shareStart = shortStart > 0 ? Math.min(1, (2 * R0) / shortStart) : 0;
-    const shareEnd = shortEnd > 0 ? Math.min(1, (2 * R1) / shortEnd) : 0;
-    for (const sample of samples) {
-        const short = Math.min(sample.width, sample.height);
-        const share = shareStart + (shareEnd - shareStart) * Math.sqrt(sample.m);
-        sample.radius = (short / 2) * share;
-    }
-    // 先读完排字样式再改已挂载的替身。半透明气泡色仍叠在起手底色上。
-    const layers = windows.map(window => ({ window, plate: slabPlate(bubble, style, window, W0, H0) }));
-    mover.style.opacity = '1';
-    tint.style.background = color;
-    const timing = { duration: exports.FLIGHT_MS, easing: 'linear', fill: 'forwards' };
-    const animations = [];
-    /**
-     * 一条动画。`between` 的关键帧只在字层窗口里采样，那几段两头都补了 0 与 1 的定格（见 `between`），
-     * 所以每层只要在自己的窗口外全透明即可——窗口顺序在这里无关紧要，靠 `opacity` 的阶跃切开。
-     */
-    const run = (element, frames) => {
-        const animation = element.animate(frames, timing);
-        animations.push(animation);
-        return animation;
-    };
-    // 位移与形状**必须同一条动画、同一条时间轴**：任何一条单独跑快，卡顿时未收窄的色块就会先飞到终点。
-    // 形状走 scale 而不是 width/height——后者是布局属性，逐帧改它等于逐帧重排整棵子树。
-    const travel = run(mover, samples.map(sample => ({
-        offset: sample.u,
-        transform: 'translate(' + dx * sample.m + 'px, ' + dy * sample.rise + 'px) scale('
-            + (sample.width / W0) + ', ' + (sample.height / H0) + ')',
-    })));
-    // 形变收尾以后只剩上升。其余轨道保留最后一格，不重复构建静止的关键帧。
-    const shapeEnd = samples.find(sample => sample.m === 1)?.u ?? 1;
-    run(mover, betweenFrames(samples, 0, shapeEnd, sample => ({
-        borderRadius: cornerRadius(sample.radius, sample.width / W0, sample.height / H0),
-    })));
-    run(tint, betweenFrames(samples, 0, shapeEnd, sample => ({
-        opacity: String(Math.min(1, sample.m * 1.6)),
-    })));
-    for (const { window, plate } of layers) {
-        mover.appendChild(plate);
-        const layer = plate.firstElementChild;
-        const until = Math.min(window.until, shapeEnd);
-        run(plate, betweenFrames(samples, window.from, until, sample => ({
-            transform: 'scale(' + W0 / Math.max(sample.width, MIN_REVERSE_DIVISOR) + ', '
-                + H0 / Math.max(sample.height, MIN_REVERSE_DIVISOR) + ')',
-        })));
-        run(layer, betweenFrames(samples, window.from, until, sample => ({
-            transform: slabShift(sample, window),
-        })));
-        if (layers.length > 1)
-            run(layer, stepOpacity(window.from, window.until));
-    }
-    return runningMorph(wrapper, travel, animations);
-}
-/**
- * animate() 本身就会在下一次渲染更新时同步起跑。不先暂停再等帧，也不把 startTime 钉到提交长帧开头。
- * 位移和形变的进度只认浏览器的时间轴：pending 期间仍是起手格。
- */
-function runningMorph(wrapper, travel, animations, compact = () => { }) {
-    const playedAt = performance.now();
-    let aligned = false;
-    const progress = () => {
-        const raw = travel.currentTime;
-        if (typeof raw !== 'number')
-            return 0;
-        const u = raw / exports.FLIGHT_MS;
-        if (!(u > 0))
-            return 0;
-        return u > 1 ? 1 : u;
-    };
-    const alignStart = () => {
-        if (aligned)
-            return;
-        const raw = travel.currentTime;
-        if (typeof raw !== 'number' || raw <= 0)
-            return;
-        aligned = true;
-        const ahead = raw - (performance.now() - playedAt);
-        if (ahead <= ALIGN_TOLERANCE_MS)
-            return;
-        for (const animation of animations) {
-            const start = animation.startTime;
-            if (typeof start === 'number')
-                animation.startTime = start + ahead;
-        }
-    };
-    return { wrapper, compact, progress, alignStart, animations, finished: settled(travel) };
-}
-/** 替身最外层上的标记。它只是个排查用的把手，样式一条都不挂在它上面。 */
-const GHOST_ATTRIBUTE = 'data-chat-ux-send-ghost';
-/**
- * 替身挂在哪儿，以及**它从谁那里继承**。
- *
- * 一处两用是刻意的：`snapshotComposer` 拿它当自定义属性的差值基准（替身继承到的就是它的值），
- * `startMorph` 拿它当挂载点。两处各写一个 `document.body` 也跑得起来，可那样这件耦合就只活在
- * 注释里了——哪天换挂载点（挂进某个 portal 容器）而漏掉基准那一处，症状是「一部分变量悄悄抄错
- * 值」，从外观反推回挂载点几乎不可能。
- *
- * 挂载点还必须是文档的**最后一个**子节点，理由见 `startMorph` 里那句注释。
- */
-function ghostHost() {
-    return document.body;
-}
-/**
- * 把几条声明钉在行内、并带上 `!important`。
- *
- * 克隆带着卡片自己的 class 与 `data-*`，dsh 的规则照样命中它，其中就有 `!important` 的定位那一类。
- * 普通行内样式压不住 `!important`：一条居中的规则就足以让克隆飞到屏幕正中再掉回来。行内 + `!important`
- * 是样式层级的顶格，把定位与尺寸定死在起飞那一刻量到的值上。
- *
- * 钉的时候要留意别把替身自己那几段动画驱动的属性一起钉死——`opacity` 就不在钉的名单里。
- */
-function pin(element, declarations) {
-    for (const [name, value] of declarations)
-        element.style.setProperty(name, value, 'important');
-}
-/**
- * 只在一段窗口里逐格采样，两头各补一帧定住。
- *
- * 形变收尾之后那些属性不再变，一层字也只在它亮着的那一段里才看得见——窗口外的关键帧只是让起飞那一帧
- * 多解析几百条（实测建动画占了建替身的一半）。
- *
- * `stride` 只给不参与几何抵消的那几段用（圆角、底色、光晕、工具栏）：它们的曲线平缓，隔一格取一格看不
- * 出来，省下的关键帧换的是实打实的建动画时间。**形状与内容那两段必须同格**，一错格两层就不再互为倒数，
- * 中段会看见偏移。
- */
-function betweenFrames(samples, windowFrom, windowUntil, frame, stride = 1) {
-    const inside = samples.filter(sample => sample.u >= windowFrom && sample.u <= windowUntil);
-    const frames = [];
-    inside.forEach((sample, index) => {
-        if (index % stride !== 0)
-            return;
-        frames.push({ ...frame(sample), offset: sample.u });
-    });
-    // 末尾那一格永远补上：它是定形的值，缺了它会停在上一格上。
-    const final = inside.at(-1);
-    if (final !== undefined && (frames.at(-1)?.offset ?? -1) !== final.u) {
-        frames.push({ ...frame(final), offset: final.u });
-    }
-    const first = frames[0];
-    const last = frames.at(-1);
-    if (first !== undefined && (first.offset ?? 0) > 0)
-        frames.unshift({ ...first, offset: 0 });
-    if (last !== undefined && (last.offset ?? 1) < 1)
-        frames.push({ ...last, offset: 1 });
-    return frames;
-}
-/**
- * 把形变沿途的每一个宽度都排一遍，折行一样（多行时再加上行高同档）的归成一段。
- *
- * 排的是气泡自己的正文，量的是每一行的行盒。探针挂在视口外、自成一块布局区域，改它的宽度只重排它
- * 自己。最后一段就是气泡本身。顺带把字撑高的那几格的外框高度补上（`samples` 里的高度会被改写）。
- *
- * `draft` 说的是**第一段让不让给输入框那份草稿克隆**。克隆那条替身里有草稿，第一段就该是它；色块那条
- * 没有草稿，从头到尾都是气泡自己的写法，拆那一刀只会多一层看不见的字。
- */
-function textWindows(bubble, style, samples, finalLineHeight, bottomPadding, draft) {
-    const probeHost = document.createElement('div');
-    probeHost.style.cssText = 'position:fixed;left:-100000px;top:0;visibility:hidden;contain:layout style;pointer-events:none';
-    const probe = textLayer(bubble, style);
-    probe.style.position = 'static';
-    probeHost.appendChild(probe);
-    document.body.appendChild(probeHost);
-    const layouts = new Map();
-    const layoutAt = (width) => {
-        // 宽度原样用，不取整：气泡是按字的宽度收缩的，它的内容区就是最长那一行的宽度，往下舍哪怕
-        // 零点几像素，最后那一行都会被挤到下一行去。
-        const key = width;
-        const known = layouts.get(key);
-        if (known !== undefined)
-            return known;
-        probe.style.width = key + 'px';
-        const range = document.createRange();
-        range.selectNodeContents(probe);
-        const tops = new Set();
-        const parts = [];
-        for (const rect of range.getClientRects()) {
-            tops.add(Math.round(rect.top));
-            parts.push(Math.round(rect.top) + ':' + Math.round(rect.right));
-        }
-        const layout = { signature: parts.join(','), lines: tops.size };
-        layouts.set(key, layout);
-        return layout;
-    };
-    // 每一格按这一格里最窄的那一刻排：外框在这五毫秒里还在收，按起点排的话，字会在这一格的后半截
-    // 顶进右边的内边距、甚至顶出外框（实测形变最快那一段，一格能收十几像素）。第一格按卡片自己的
-    // 宽度排——它就是输入框里原样的折行，而弹簧起手的那一格几乎没动。
-    const widths = samples.map((sample, index) => {
-        const next = samples[index + 1];
-        return index === 0 || next === undefined ? sample.content : Math.min(sample.content, next.content);
-    });
-    // 不必每一格都排：默认的折行是贪心的，两个宽度排出来一模一样，夹在中间的每一个宽度也一样
-    // （每一行能放下的，至少是窄的那边放下的、至多是宽的那边放下的，两边相同就只能是它）。所以只在
-    // 两头不一样的地方二分下去——一段长正文从四十来次排版降到十来次。
-    const perSample = new Array(widths.length);
-    const fill = (from, to) => {
-        if (to - from <= 1)
-            return;
-        const left = perSample[from];
-        const right = perSample[to];
-        if (left !== undefined && right !== undefined && left.signature === right.signature) {
-            for (let index = from + 1; index < to; index += 1)
-                perSample[index] = left;
-            return;
-        }
-        const middle = (from + to) >> 1;
-        perSample[middle] = layoutAt(widths[middle] ?? 0);
-        fill(from, middle);
-        fill(middle, to);
-    };
-    const lastIndex = widths.length - 1;
-    perSample[0] = layoutAt(widths[0] ?? 0);
-    perSample[lastIndex] = layoutAt(widths[lastIndex] ?? 0);
-    fill(0, lastIndex);
-    const windows = [];
-    samples.forEach((sample, index) => {
-        const width = widths[index] ?? sample.content;
-        const layout = perSample[index] ?? layoutAt(width);
-        // 窄下来之后行数变多，字要是比外框还高，外框跟着长——自适应高度的气泡本来就是这样。
-        const needed = sample.top + layout.lines * sample.lineHeight + bottomPadding;
-        if (needed > sample.height)
-            sample.height = needed;
-        // 单行时行高不影响字形的位置（上下的差由平移补上），不必为它分层。
-        const lineHeight = layout.lines > 1
-            ? Math.round(sample.lineHeight / LINE_HEIGHT_STEP) * LINE_HEIGHT_STEP
-            : finalLineHeight;
-        const key = layout.signature + '|' + lineHeight;
-        const last = windows.at(-1);
-        if (last !== undefined)
-            last.until = sample.u;
-        if (last !== undefined && last.key === key)
-            return;
-        windows.push({ key, from: sample.u, until: sample.u, width, lineHeight });
-    });
-    probeHost.remove();
-    const lastWindow = windows.at(-1);
-    if (lastWindow !== undefined)
-        lastWindow.until = 1;
-    // 第一段由草稿克隆负责，但最晚在 DRAFT_HANDOFF_AT 交出去：那之后同样的折行改用气泡的写法。
-    // 色块那条没有草稿，这一刀不切（见 `draft` 参数）。
-    const first = windows[0];
-    if (draft && first !== undefined) {
-        const handoff = samples.find(sample => sample.m >= DRAFT_HANDOFF_AT)?.u ?? 1;
-        if (first.until > handoff) {
-            windows.splice(1, 0, { key: first.key, from: handoff, until: first.until, width: first.width, lineHeight: first.lineHeight });
-            first.until = handoff;
-        }
-    }
-    // 太多段就把最短的那些并进**后一段**：后一段排得更窄，提前亮出来只是早折一行；并进前一段的话，
-    // 更宽的那份排版会在外框已经收窄之后还亮着，字就顶出去了。有草稿时前两段（草稿与它交出去的那一段）
-    // 不参与；没有草稿时前一段就是普通的一段。
-    const guard = draft ? 2 : 1;
-    while (windows.length > MAX_TEXT_LAYERS) {
-        let shortest = guard;
-        for (let index = guard + 1; index < windows.length - 1; index += 1) {
-            const window = windows[index];
-            const best = windows[shortest];
-            if (window === undefined || best === undefined)
+        for (const content of document.querySelectorAll(dom_contract_1.CONVERSATION_CONTENT_SELECTOR)) {
+            if (content.getAttribute(dom_contract_1.CONVERSATION_SESSION_ATTRIBUTE) !== sessionId)
                 continue;
-            if (window.until - window.from < best.until - best.from)
-                shortest = index;
+            collapseTurnProcessControls(content.querySelectorAll(TURN_PROCESS_CONTROL_SELECTOR));
         }
-        const removed = windows[shortest];
-        const following = windows[shortest + 1];
-        if (removed === undefined || following === undefined)
-            break;
-        following.from = removed.from;
-        windows.splice(shortest, 1);
-    }
-    return windows;
-}
-/**
- * 色块里的一层字：`plate` 抵消 mover 的缩放，里面那层按窗口宽度排好、只做平移。
- *
- * 与 `textLayer` 的区别只有一处——**它挂在被非均匀缩放的 `mover` 里面**。mover 宽收得比高快，字要视觉
- * 不变形就得再乘一层倒数；而倒数不能写在层自己身上（那会连平移一起放大），所以多一层壳：
- *
- *     mover（缩放 S）> plate（缩放 1/S）> layer（按窗口宽度排好，只平移）
- *
- * 两层都取**起手格**（卡片）的尺寸，也就是 mover 的布局尺寸：坐标原点、单位长度都一致，倒数才对得上。
- */
-function slabPlate(bubble, style, window, width, height) {
-    const plate = document.createElement('div');
-    plate.style.cssText = 'position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform';
-    plate.style.width = width + 'px';
-    plate.style.height = height + 'px';
-    const layer = textLayer(bubble, style);
-    layer.style.width = window.width + 'px';
-    layer.style.lineHeight = window.lineHeight + 'px';
-    plate.appendChild(layer);
-    return plate;
-}
-/**
- * 一层字在这一格平移到哪儿：内容区的左上角，行高差的一半补在竖直方向。
- *
- * `plate` 与 mover 同尺寸同原点，所以直接就用外框坐标，不必再减去内边距。
- */
-function slabShift(sample, window) {
-    const y = sample.top + (sample.lineHeight - window.lineHeight) / 2;
-    return 'translate(' + sample.left + 'px, ' + y + 'px)';
-}
-/**
- * 一层预先排好的正文：气泡里的内容原样克隆，排字属性从气泡上抄。
- */
-function textLayer(bubble, style) {
-    const layer = document.createElement('div');
-    layer.style.cssText = 'position:absolute;left:0;top:0;margin:0;padding:0;border:0;box-sizing:content-box;will-change:transform,opacity';
-    for (const name of TEXT_PROPERTIES)
-        layer.style.setProperty(name, style.getPropertyValue(name));
-    for (const node of bubble.childNodes) {
-        const copy = node.cloneNode(true);
-        if (copy instanceof Element)
-            scrub(copy);
-        layer.appendChild(copy);
-    }
-    return layer;
-}
-/**
- * 一段只在 `[from, until)` 里亮着的透明度：两头是阶跃，合成器上切换。
- */
-function stepOpacity(from, until) {
-    const frames = [];
-    if (from > 0)
-        frames.push({ offset: 0, opacity: '0' }, { offset: from, opacity: '0' });
-    frames.push({ offset: from, opacity: '1' }, { offset: until, opacity: '1' });
-    if (until < 1)
-        frames.push({ offset: until, opacity: '0' }, { offset: 1, opacity: '0' });
-    return frames;
-}
-/**
- * 把一棵克隆里的身份标记全部摘掉：替身不能被 dsh 或本插件找成输入框、也不能拿到焦点。
- * 摘哪些、为什么样式钩子不摘，见 `IDENTITY_ATTRIBUTES`。
- */
-function scrub(root) {
-    const all = [root, ...root.querySelectorAll('*')];
-    for (const element of all) {
-        for (const name of IDENTITY_ATTRIBUTES)
-            element.removeAttribute(name);
-    }
-    for (const layer of root.querySelectorAll(CARET_LAYER_SELECTOR))
-        layer.remove();
-}
-/**
- * 形变进度：一条临界阻尼的弹簧，压进前 `tuning.morphEnd` 段。弹簧在窗口末端还差一点点没到，整条按
- * 末端的值归一，终点严丝合缝、中间也不跳。
- */
-function morphProgress(u) {
-    if (u >= tuning.morphEnd)
-        return 1;
-    return springProgress(u / tuning.morphEnd, 1, tuning.acrossOmega) / springProgress(1, 1, tuning.acrossOmega);
-}
-/**
- * 纵向上升的进度：还是那条弹簧，只是起步先让给横向（见 `RISE_DELAY`）。
- */
-function riseProgress(u) {
-    const shifted = (u - tuning.riseDelay) / (1 - tuning.riseDelay);
-    if (!(shifted > 0))
-        return 0;
-    return springProgress(shifted, tuning.riseDamping, tuning.riseOmega);
-}
-/**
- * 反解纵向进度：气泡在视觉上走到 `progress` 那一刻，占整段飞行的多少。
- *
- * 让位要收在「气泡底边越过输入框上沿」那一刻，而那是一个**位移比例**、不是时间；纵向弹簧又不是
- * 匀速的，所以要反解一次。二分 24 次，误差压在一帧以下（0.06 的进度差在 60 fps 里就是两帧）。
- */
-function timeAtRise(progress) {
-    if (!(progress > 0))
-        return 0;
-    let low = 0;
-    let high = 1;
-    for (let step = 0; step < 24; step += 1) {
-        const mid = (low + high) / 2;
-        if (riseProgress(mid) < progress)
-            low = mid;
-        else
-            high = mid;
-    }
-    return (low + high) / 2;
-}
-/**
- * 一条阻尼弹簧的位移响应：从 0 走到 1，`u` 是已经走完的时间占比。
- *
- * 起手从零加速、中段最快、尾段收住；阻尼比小于 1 时它会冲过 1 一点再回来——落定那一下的弹性
- * 就是它。`u` 超出 1 的部分由调用方夹住。
- *
- * **导出给落点让位用**：它借的是形状（同一个函数、同一个 `RISE_OMEGA`），阻尼比与时间窗按自己那一段定
- * （见 `send-reveal.ts` 的 `springFrames`）。
- */
-function springProgress(u, damping, omega) {
-    if (damping >= 1)
-        return 1 - (1 + omega * u) * Math.exp(-omega * u);
-    const damped = omega * Math.sqrt(1 - damping * damping);
-    return 1 - Math.exp(-damping * omega * u)
-        * (Math.cos(damped * u) + (damping * omega / damped) * Math.sin(damped * u));
-}
-/**
- * 这一段飞行要用的曲线参数：默认值，加上浏览器里那一份覆盖。
- *
- * **这是给开发期试参数的口子。** 在控制台里写
- *
- *     localStorage.setItem('dsh-chat-ux:send-flight', '{"acrossOmega":7,"riseDelay":0.15}')
- *
- * 然后发一条消息就能看到新的一套：每段起飞前现读一次，不必重新构建、也不必刷新页面。
- * `localStorage.removeItem('dsh-chat-ux:send-flight')` 就回到默认值。能覆盖的键就是 `FlightTuning`
- * 那五个——`acrossOmega`（越大开局越快、横向越早走完）、`riseDelay`（越大开头那段水平滑行越长）、
- * `riseOmega`、`riseDamping`、`morphEnd`。它不进配置：卡片上没有这一行，schema 里也没有。
- *
- * **只认说得通的值**：不是有限数、或越界（`morphEnd` 要在 0 与 1 之间、阻尼比夹在 0.05~1）就退回
- * 默认——一次笔误不该把动画钉死在半路。读不到 `localStorage`（隐私模式会直接抛）时同样退默认。
- */
-function readTuning() {
-    let raw = null;
-    try {
-        raw = window.localStorage.getItem(TUNING_KEY);
-    }
-    catch {
-        return DEFAULT_TUNING;
-    }
-    if (raw === null || raw === '')
-        return DEFAULT_TUNING;
-    let parsed;
-    try {
-        parsed = JSON.parse(raw);
-    }
-    catch {
-        return DEFAULT_TUNING;
-    }
-    if (parsed === null || typeof parsed !== 'object')
-        return DEFAULT_TUNING;
-    const source = parsed;
-    const read = (key) => {
-        const value = source[key];
-        return typeof value === 'number' && Number.isFinite(value) ? value : DEFAULT_TUNING[key];
     };
-    const acrossOmega = read('acrossOmega');
-    const riseOmega = read('riseOmega');
-    const morphEnd = read('morphEnd');
-    return {
-        acrossOmega: acrossOmega > 0 ? acrossOmega : DEFAULT_TUNING.acrossOmega,
-        riseDelay: Math.min(0.9, Math.max(0, read('riseDelay'))),
-        riseOmega: riseOmega > 0 ? riseOmega : DEFAULT_TUNING.riseOmega,
-        riseDamping: Math.min(1, Math.max(0.05, read('riseDamping'))),
-        morphEnd: morphEnd > 0 && morphEnd < 1 ? morphEnd : DEFAULT_TUNING.morphEnd,
+    const observer = new MutationObserver(records => {
+        let mayChangeSession = false;
+        for (const record of records) {
+            if (record.type === "attributes" && record.attributeName === dom_contract_1.CONVERSATION_SESSION_ATTRIBUTE) {
+                mayChangeSession = true;
+                break;
+            }
+            for (const node of record.addedNodes) {
+                if (node instanceof HTMLElement
+                    && (node.matches(dom_contract_1.CONVERSATION_CONTENT_SELECTOR) || node.querySelector(dom_contract_1.CONVERSATION_CONTENT_SELECTOR) !== null)) {
+                    mayChangeSession = true;
+                    break;
+                }
+            }
+            if (mayChangeSession)
+                break;
+        }
+        if (!mayChangeSession)
+            return;
+        const nextSessionId = readMainSessionId();
+        if (nextSessionId === null || nextSessionId === sessionId)
+            return;
+        sessionId = nextSessionId;
+        if (timer !== 0)
+            window.clearTimeout(timer);
+        timer = window.setTimeout(collapse, 0);
+    });
+    observer.observe(document.documentElement, {
+        subtree: true, childList: true, attributes: true, attributeFilter: [dom_contract_1.CONVERSATION_SESSION_ATTRIBUTE],
+    });
+    return () => {
+        observer.disconnect();
+        if (timer !== 0)
+            window.clearTimeout(timer);
+        timer = 0;
     };
 }
-/**
- * 一个圆角半径在非均匀缩放的壳上该怎么写。
- *
- * 壳的宽按 `sx` 收、高按 `sy` 收（详情见 `MORPH_END`：宽收得比高快），圆角会跟着被压成椭圆。CSS 的
- * `border-radius` 支持两个轴各写一个半径（`水平 / 垂直`），所以把缩放除回去，视觉上就还是正圆。
- */
-function cornerRadius(radius, sx, sy) {
-    return (radius / Math.max(sx, MIN_CORNER_SCALE)) + 'px / ' + (radius / Math.max(sy, MIN_CORNER_SCALE)) + 'px';
-}
-/**
- * 一条 box-shadow 向外扩多少：取各层里最大的 `模糊半径 + 扩散半径`。颜色函数里的数字先剔掉。
- *
- * 光晕那一层要用它把阴影的外沿收回可见右边缘以内（见 `startMorph` 里 halo 的缩放）。
- */
-function shadowSpread(shadow) {
-    if (shadow === '' || shadow === 'none')
-        return 0;
-    let spread = 0;
-    for (const part of shadow.split(/,(?![^()]*\))/)) {
-        const clean = part.replace(/[a-z-]+\([^)]*\)/gi, ' ');
-        const found = clean.match(/-?\d*\.?\d+px/g);
-        if (found === null)
-            continue;
-        const values = found.map(Number.parseFloat);
-        spread = Math.max(spread, (values[2] ?? 0) + (values[3] ?? 0));
-    }
-    return spread;
-}
-/**
- * 把一条 `box-shadow` 拆成「画在盒内」与「画在盒外」两串。
- *
- * 盒内那几笔（`inset`）跟着卡片走，盒外那些归壳外的光晕层——壳把盒子外面的东西裁掉。逗号只在层与层
- * 之间才是分隔符，颜色函数里的逗号要跳过，所以按括号层级切。`none` 拆出来两边都是空串。
- */
-function splitShadow(shadow) {
-    const inside = [];
-    const outside = [];
-    for (const layer of shadow.split(/,(?![^()]*\))/)) {
-        const trimmed = layer.trim();
-        if (trimmed === '')
-            continue;
-        if (/\binset\b/.test(trimmed))
-            inside.push(trimmed);
-        else
-            outside.push(trimmed);
-    }
-    return { inside: inside.join(', '), outside: outside.join(', ') };
-}
-/**
- * 卡片背后第一个不透明的底色。
- *
- * 一路往上找第一个 background-color 不透明的节点——多半是画布。到 body 都没找到就给 transparent。
- */
-function behindColorOf(card) {
-    for (let node = card; node !== null; node = node.parentElement) {
-        const color = getComputedStyle(node).backgroundColor;
-        if (alphaOf(color) >= 1)
-            return color;
-    }
-    return 'transparent';
-}
-/**
- * 把一层可能半透明的颜色落到一个实色底上，得到一个不透明的颜色。
- *
- * 读得出来的只有 rgb() / rgba()（getComputedStyle 给的就是这两种）；别的写法原样返回。
- */
-function flattenColor(color, behind) {
-    const front = colorParts(color);
-    if (front === null)
-        return color;
-    const alpha = front[3] ?? 1;
-    if (alpha >= 1)
-        return color;
-    const back = colorParts(behind);
-    if (back === null)
-        return color;
-    const mix = (index) => Math.round((front[index] ?? 0) * alpha + (back[index] ?? 0) * (1 - alpha));
-    return 'rgb(' + mix(0) + ', ' + mix(1) + ', ' + mix(2) + ')';
-}
-/** 拆 `rgb()` / `rgba()` 里的数。认不出来给 null。 */
-function colorParts(color) {
-    const match = /^rgba?\(([^)]+)\)$/.exec(color.trim());
-    if (match === null)
-        return null;
-    const raw = match[1];
-    if (raw === undefined)
-        return null;
-    const parts = raw.split(',').map(part => Number.parseFloat(part));
-    if (parts.length < 3 || parts.some(part => !Number.isFinite(part)))
-        return null;
-    return parts;
-}
-    };
-
-    __registry["chat/send-flight/submit-gesture.js"] = function (module, exports, require) {
-"use strict";
-/**
- * 发送气泡的提交手势判定。
- *
- * dsh 0.4.1-alpha.2 的展开输入框里普通 Enter 只换行，Ctrl/Cmd+Enter 才发送；收起时两种 Enter 都发送。
- * 只有真正会走 dsh 提交的按键和发送按钮才该抓发送气泡的起点：IME、长按重复、修饰键组合和按钮焦点都要排除。
- * 这里只判断候选，是否真的提交仍由 send-flight 的回显观察确认。
- */
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.isComposerSubmitEnter = isComposerSubmitEnter;
-exports.isComposerSubmitButton = isComposerSubmitButton;
-// 普通 Enter 在收起态发送、展开态换行；Ctrl/Cmd+Enter 在两种状态下都发送。
-// 带 Alt、AltGraph、Ctrl 与 Cmd 同按或 Shift 的 Enter 交给应用快捷键，不在这里抓快照。
-function isComposerSubmitEnter(event, expanded) {
-    if (event.key !== "Enter")
-        return false;
-    if (event.isComposing === true || event.keyCode === 229)
-        return false;
-    if (event.repeat === true)
-        return false;
-    if (event.altKey === true || event.getModifierState?.("AltGraph") === true)
-        return false;
-    if (event.shiftKey === true)
-        return false;
-    if (event.ctrlKey === true && event.metaKey === true)
-        return false;
-    if (event.ctrlKey === true || event.metaKey === true)
-        return true;
-    return !expanded;
-}
-// dsh 的主发送按钮始终带 aria-busy（未发送时为 "false"），展开按钮、命令菜单等按钮都没有。
-function isComposerSubmitButton(button) {
-    if (button === null || button.disabled === true)
-        return false;
-    return button.getAttribute("aria-busy") !== null;
+function readMainSessionId() {
+    return document.querySelector("[data-conversation-content][data-conversation-variant=\"main\"]")
+        ?.getAttribute(dom_contract_1.CONVERSATION_SESSION_ATTRIBUTE) ?? null;
 }
     };
 
@@ -7599,9 +5873,8 @@ const HIT_REEL_FIELD = "hitReel";
 const CONTEXT_METER_STYLE_FIELD = "contextMeterStyle";
 const LIVE_DIFF_FIELD = "liveDiff";
 const FOLLOW_FIELD = "followOnAppear";
-const SEND_FLIGHT_FIELD = "sendFlight";
 const ZH_COPY = {
-    summary: () => "光标动效、读数与发送气泡都在这里调。",
+    summary: () => "光标动效、读数都在这里调。",
     sectionNavLabel: "dsh-chat-ux 设置分类",
     sectionConversation: "对话",
     sectionComposer: "输入区",
@@ -7635,10 +5908,6 @@ const ZH_COPY = {
     liveDiffLabel: "实时改动行数",
     liveDiffHint: "写入、编辑或应用补丁时，显示实时的 +n -m 行数。",
     liveDiffDetail: "写入、编辑或应用补丁时，行尾的 +n -m 会跟着内容逐步更新。一次修改多个文件时，显示合计行数。",
-    sendFlightLabel: "发送气泡形变",
-    sendFlightHint: "发送后，输入框收成落点气泡的形变过渡。",
-    sendFlightDetail: "发出之后，一块与输入框同形同色的方块从输入框上沿升起，带在里面的就是刚发的那句话，一边收窄一边折行、"
-        + "换成气泡的颜色，落成落点那条气泡。关掉就回到 dsh 原来的样子。",
     overridden: "已覆盖",
     reset: "重置",
     failed: "保存未生效，请重试。",
@@ -7646,7 +5915,7 @@ const ZH_COPY = {
     readOnly: "当前设置不可修改，改动无法保存。",
 };
 const EN_COPY = {
-    summary: () => "The caret motion, the readouts and the send bubble are all adjustable here.",
+    summary: () => "The caret motion and the readouts are all adjustable here.",
     sectionNavLabel: "dsh-chat-ux setting sections",
     sectionConversation: "Conversation",
     sectionComposer: "Composer",
@@ -7684,11 +5953,6 @@ const EN_COPY = {
     liveDiffHint: "Show live +n -m counts while writing, editing, or applying a patch.",
     liveDiffDetail: "Show live +n -m counts while writing, editing, or applying a patch. A single patch spanning multiple files "
         + "shows their combined counts.",
-    sendFlightLabel: "Send bubble morph",
-    sendFlightHint: "The composer morphs into the sent bubble.",
-    sendFlightDetail: "Once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed. "
-        + "It narrows and re-wraps as it goes, then turns into the colour of the bubble it lands on. "
-        + "Off restores dsh's own behaviour.",
     overridden: "Overridden",
     reset: "Reset",
     failed: "The save did not take effect. Please try again.",
@@ -7719,7 +5983,6 @@ function ChatUxConfigCard({ scope, locale, view }) {
     const contextMeterStyle = storedContextMeterStyle(snapshot.value);
     const liveDiffOn = storedLiveDiff(snapshot.value);
     const caretMode = storedCaret(snapshot.value);
-    const sendFlightOn = storedSendFlight(snapshot.value);
     const unavailable = snapshot.status === "unavailable";
     const readOnly = snapshot.writable === false;
     const controlsDisabled = unavailable || readOnly;
@@ -7776,7 +6039,7 @@ function ChatUxConfigCard({ scope, locale, view }) {
         const overridden = userLayerHasField(snapshot.user, field);
         return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.row, children: [(0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.rowText, children: [(0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.labelLine, children: [(0, jsx_runtime_1.jsx)("span", { className: config_card_styles_1.CARD_CLASS.label, children: label }), (0, jsx_runtime_1.jsx)(LabelInfo, { text: detail, label: label }), overridden && ((0, jsx_runtime_1.jsxs)("span", { className: config_card_styles_1.CARD_CLASS.badges, children: [(0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Tag, { tone: "neutral", children: copy.overridden }), (0, jsx_runtime_1.jsx)("button", { type: "button", className: config_card_styles_1.CARD_CLASS.reset, "aria-label": `${copy.reset} ${label}`, disabled: disabledFor(field), onClick: () => void resetField(field), children: copy.reset })] }))] }), (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.hint, children: hint })] }), control] }));
     };
-    return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.form, "data-plugin-config-form": "dsh-chat-ux", children: [(0, jsx_runtime_1.jsx)("div", { className: config_card_styles_1.CARD_CLASS.tabs, children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedTabs, { items: sectionTabs, value: section, onChange: setSection, label: copy.sectionNavLabel, size: "sm" }) }), failureCount > 0 && (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Toast, { text: copy.failed, icon: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconWarningOutlineRegular, {}), onDone: () => setFailureCount(0) }, failureCount), unavailable && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.unavailable }), readOnly && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.readOnly }), (0, jsx_runtime_1.jsx)("section", { id: fieldId + "-section-conversation-panel", role: "tabpanel", "aria-labelledby": fieldId + "-section-conversation", "aria-hidden": section !== "conversation", hidden: section !== "conversation", children: (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.group, children: [(0, jsx_runtime_1.jsx)("h3", { className: config_card_styles_1.CARD_CLASS.groupTitle, children: copy.groupConversation }), (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.groupCard, children: [rowChrome(AUTO_FOLD_FIELD, copy.autoFoldLabel, copy.autoFoldHint, copy.autoFoldDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: autoFoldOn, disabled: disabledFor(AUTO_FOLD_FIELD), label: copy.autoFoldLabel, onChange: (next) => void writeField(AUTO_FOLD_FIELD, next, storedAutoFold) }))), rowChrome(FOLLOW_FIELD, copy.followLabel, copy.followHint, copy.followDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: followOn, disabled: disabledFor(FOLLOW_FIELD), label: copy.followLabel, onChange: (next) => void writeField(FOLLOW_FIELD, next, storedFollow) }))), rowChrome(LIVE_DIFF_FIELD, copy.liveDiffLabel, copy.liveDiffHint, copy.liveDiffDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: liveDiffOn, disabled: disabledFor(LIVE_DIFF_FIELD), label: copy.liveDiffLabel, onChange: (next) => void writeField(LIVE_DIFF_FIELD, next, storedLiveDiff) })))] })] }) }), (0, jsx_runtime_1.jsx)("section", { id: fieldId + "-section-composer-panel", role: "tabpanel", "aria-labelledby": fieldId + "-section-composer", "aria-hidden": section !== "composer", hidden: section !== "composer", children: (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.group, children: [(0, jsx_runtime_1.jsx)("h3", { className: config_card_styles_1.CARD_CLASS.groupTitle, children: copy.groupComposer }), (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.groupCard, children: [rowChrome(CARET_FIELD, copy.caretLabel, copy.caretHint, copy.caretDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-caret", value: caretMode, options: caretOptionList, onChange: (next) => void writeField(CARET_FIELD, next, storedCaret), label: copy.caretLabel, disabled: disabledFor(CARET_FIELD), className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(HIT_REEL_FIELD, copy.reelLabel, copy.reelHint, copy.reelDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: reelOn, disabled: disabledFor(HIT_REEL_FIELD), label: copy.reelLabel, onChange: (next) => void writeField(HIT_REEL_FIELD, next, storedHitReel) }))), rowChrome(CONTEXT_METER_STYLE_FIELD, copy.contextMeterLabel, copy.contextMeterHint, copy.contextMeterDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-context-meter-style", value: contextMeterStyle, options: contextMeterStyleOptions, onChange: (next) => void writeField(CONTEXT_METER_STYLE_FIELD, next, storedContextMeterStyle), label: copy.contextMeterLabel, disabled: disabledFor(CONTEXT_METER_STYLE_FIELD), className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(SEND_FLIGHT_FIELD, copy.sendFlightLabel, copy.sendFlightHint, copy.sendFlightDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: sendFlightOn, disabled: disabledFor(SEND_FLIGHT_FIELD), label: copy.sendFlightLabel, onChange: (next) => void writeField(SEND_FLIGHT_FIELD, next, storedSendFlight) })))] })] }) })] }));
+    return ((0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.form, "data-plugin-config-form": "dsh-chat-ux", children: [(0, jsx_runtime_1.jsx)("div", { className: config_card_styles_1.CARD_CLASS.tabs, children: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedTabs, { items: sectionTabs, value: section, onChange: setSection, label: copy.sectionNavLabel, size: "sm" }) }), failureCount > 0 && (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Toast, { text: copy.failed, icon: (0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.IconWarningOutlineRegular, {}), onDone: () => setFailureCount(0) }, failureCount), unavailable && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.unavailable }), readOnly && (0, jsx_runtime_1.jsx)("p", { className: config_card_styles_1.CARD_CLASS.notice, role: "status", children: copy.readOnly }), (0, jsx_runtime_1.jsx)("section", { id: fieldId + "-section-conversation-panel", role: "tabpanel", "aria-labelledby": fieldId + "-section-conversation", "aria-hidden": section !== "conversation", hidden: section !== "conversation", children: (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.group, children: [(0, jsx_runtime_1.jsx)("h3", { className: config_card_styles_1.CARD_CLASS.groupTitle, children: copy.groupConversation }), (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.groupCard, children: [rowChrome(AUTO_FOLD_FIELD, copy.autoFoldLabel, copy.autoFoldHint, copy.autoFoldDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: autoFoldOn, disabled: disabledFor(AUTO_FOLD_FIELD), label: copy.autoFoldLabel, onChange: (next) => void writeField(AUTO_FOLD_FIELD, next, storedAutoFold) }))), rowChrome(FOLLOW_FIELD, copy.followLabel, copy.followHint, copy.followDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: followOn, disabled: disabledFor(FOLLOW_FIELD), label: copy.followLabel, onChange: (next) => void writeField(FOLLOW_FIELD, next, storedFollow) }))), rowChrome(LIVE_DIFF_FIELD, copy.liveDiffLabel, copy.liveDiffHint, copy.liveDiffDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: liveDiffOn, disabled: disabledFor(LIVE_DIFF_FIELD), label: copy.liveDiffLabel, onChange: (next) => void writeField(LIVE_DIFF_FIELD, next, storedLiveDiff) })))] })] }) }), (0, jsx_runtime_1.jsx)("section", { id: fieldId + "-section-composer-panel", role: "tabpanel", "aria-labelledby": fieldId + "-section-composer", "aria-hidden": section !== "composer", hidden: section !== "composer", children: (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.group, children: [(0, jsx_runtime_1.jsx)("h3", { className: config_card_styles_1.CARD_CLASS.groupTitle, children: copy.groupComposer }), (0, jsx_runtime_1.jsxs)("div", { className: config_card_styles_1.CARD_CLASS.groupCard, children: [rowChrome(CARET_FIELD, copy.caretLabel, copy.caretHint, copy.caretDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-caret", value: caretMode, options: caretOptionList, onChange: (next) => void writeField(CARET_FIELD, next, storedCaret), label: copy.caretLabel, disabled: disabledFor(CARET_FIELD), className: config_card_styles_1.CARD_CLASS.segment }))), rowChrome(HIT_REEL_FIELD, copy.reelLabel, copy.reelHint, copy.reelDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.Switch, { checked: reelOn, disabled: disabledFor(HIT_REEL_FIELD), label: copy.reelLabel, onChange: (next) => void writeField(HIT_REEL_FIELD, next, storedHitReel) }))), rowChrome(CONTEXT_METER_STYLE_FIELD, copy.contextMeterLabel, copy.contextMeterHint, copy.contextMeterDetail, ((0, jsx_runtime_1.jsx)(dsh_client_ui_primitives_1.SegmentedControl, { id: fieldId + "-context-meter-style", value: contextMeterStyle, options: contextMeterStyleOptions, onChange: (next) => void writeField(CONTEXT_METER_STYLE_FIELD, next, storedContextMeterStyle), label: copy.contextMeterLabel, disabled: disabledFor(CONTEXT_METER_STYLE_FIELD), className: config_card_styles_1.CARD_CLASS.segment })))] })] }) })] }));
 }
 // 标签旁的说明按钮：点击或聚焦后显示完整说明，触屏也能读
 function LabelInfo({ text, label }) {
@@ -7799,9 +6062,6 @@ function storedContextMeterStyle(value) {
 }
 function storedCaret(value) {
     return value?.caretMotion ?? settings_scope_1.DEFAULT_CARET_MOTION;
-}
-function storedSendFlight(value) {
-    return value?.sendFlight ?? settings_scope_1.DEFAULT_SEND_FLIGHT;
 }
 function nonEmpty(value) {
     if (typeof value !== "string" || value === "")
@@ -8169,7 +6429,6 @@ exports.ALL_CSS = exports.CHAT_AREA_CSS = exports.STYLE_ID = void 0;
  * ALL_CSS 是注入的那一张表：下面这份聊天区规则，再加上调色板、数字滚动、程序行数量、卡片、插入符、
  * 文件变更行、折叠体入场与输入框滚动条那几份各自的 *-styles.ts
  */
-const send_flight_styles_1 = require("./chat/send-flight/send-flight-styles");
 const caret_motion_styles_1 = require("./chat/caret/caret-motion-styles");
 const ramp_1 = require("./chat/ramp");
 const reel_styles_1 = require("./chat/reel/reel-styles");
@@ -8278,51 +6537,7 @@ exports.CHAT_AREA_CSS = `/* dsh-chat-ux —— 聊天区 */
  * 注入的那一张样式表：本插件拥有的常驻规则，按下面的顺序拼起来。
  * 加了带 CSS 的特性，把它的 CSS 加进这张清单，入口只认这一处，不再自己拼
  */
-exports.ALL_CSS = [exports.CHAT_AREA_CSS, follow_probe_styles_1.FOLLOW_PROBE_CSS, send_flight_styles_1.SEND_FLIGHT_CSS, ramp_1.RAMP_TONE_CSS, reel_styles_1.REEL_CSS, program_count_styles_1.PROGRAM_COUNT_CSS, config_card_styles_1.CARD_CSS, caret_motion_styles_1.CARET_MOTION_CSS, cache_hit_styles_1.CACHE_HIT_CSS, context_meter_styles_1.CONTEXT_METER_CSS, file_mutation_styles_1.FILE_MUTATION_CSS, fold_motion_styles_1.FOLD_MOTION_CSS, composer_scroll_styles_1.COMPOSER_SCROLL_CSS, timeline_styles_1.TIMELINE_CSS, team_toggle_1.TEAM_CSS, compact_styles_1.COMPACT_SHELL_CSS].join("\n");
-    };
-
-    __registry["chat/send-flight/send-flight-styles.js"] = function (module, exports, require) {
-"use strict";
-/**
- * 发送气泡起飞时的样式。
- *
- * 两件事：
- *
- * 1. 飞行期间那条回显行先藏着，而且**只藏**它——盒子仍然参与布局，替身靠它逐帧量终点。输入卡片不在
- *    这条规则的范围里：它自始至终都在，气泡就是从它上面升起来的。那个属性由 `send-flight.ts` 的
- *    `FLYING_ATTRIBUTE` 挂上，两边必须一字不差。
- * 2. 色块替身那块底的**两个变量**，深浅两档各一份。替身自己的结构仍是行内写死的（见 `send-morph.ts`），
- *    但底色与那两片渐变只认变量名——这样主题一切，CSS 自己重算，飞行中途切也不掉队，JS 那边不必读 DOM、
- *    也不必知道当前是哪一档。
- */
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.SEND_FLIGHT_CSS = exports.SLAB_SHEEN_VARIABLE = exports.SLAB_FILL_VARIABLE = void 0;
-/** 色块替身的底色变量，挂在 `body` 上由替身继承（见 `send-morph.ts` 的 `SLAB_FILL_VAR`）。 */
-exports.SLAB_FILL_VARIABLE = '--dsh-chat-ux-slab-fill';
-/** 色块替身那两片渐变的变量（见 `SLAB_SHEEN_VAR`）。 */
-exports.SLAB_SHEEN_VARIABLE = '--dsh-chat-ux-slab-sheen';
-/**
- * 整份样式，由 `styles.ts` 拼进那张 `<style>`。
- *
- * 浅色与深色各一组起手色。深色那两片渐变比浅色浓一档（0.035 / 0.03 对 0.022 / 0.018）：同样的透明度
- * 叠在深底上几乎看不见。
- */
-exports.SEND_FLIGHT_CSS = `/* dsh-chat-ux —— 发送气泡的起飞 */
-[data-chat-ux-send-flight] {
-  visibility: hidden;
-}
-
-body {
-  ${exports.SLAB_FILL_VARIABLE}: rgba(247, 247, 250, 0.85);
-  ${exports.SLAB_SHEEN_VARIABLE}: linear-gradient(to right, rgb(122 155 240 / 0.022) 0%, rgb(122 155 240 / 0) 38%, rgb(143 137 184 / 0) 64%, rgb(143 137 184 / 0.018) 100%);
-}
-
-body[data-ds-dark-theme] {
-  ${exports.SLAB_FILL_VARIABLE}: color-mix(in srgb, var(--dsw-specific-input-major, #1b2028) 88%, transparent);
-  ${exports.SLAB_SHEEN_VARIABLE}: linear-gradient(to right, rgb(122 155 240 / 0.035) 0%, rgb(122 155 240 / 0) 38%, rgb(143 137 184 / 0) 64%, rgb(143 137 184 / 0.03) 100%);
-}
-
-`;
+exports.ALL_CSS = [exports.CHAT_AREA_CSS, follow_probe_styles_1.FOLLOW_PROBE_CSS, ramp_1.RAMP_TONE_CSS, reel_styles_1.REEL_CSS, program_count_styles_1.PROGRAM_COUNT_CSS, config_card_styles_1.CARD_CSS, caret_motion_styles_1.CARET_MOTION_CSS, cache_hit_styles_1.CACHE_HIT_CSS, context_meter_styles_1.CONTEXT_METER_CSS, file_mutation_styles_1.FILE_MUTATION_CSS, fold_motion_styles_1.FOLD_MOTION_CSS, composer_scroll_styles_1.COMPOSER_SCROLL_CSS, timeline_styles_1.TIMELINE_CSS, team_toggle_1.TEAM_CSS, compact_styles_1.COMPACT_SHELL_CSS].join("\n");
     };
 
     __registry["chat/caret/caret-motion-styles.js"] = function (module, exports, require) {

@@ -42,9 +42,6 @@ export const DEFAULT_LIVE_DIFF = true
 // 实测一次 run_code 执行里有两回落后到一百四十像素上下，正好把新出现的思考推出视野
 export const DEFAULT_FOLLOW_ON_APPEAR = true
 
-// 发送气泡的形变：提交那一下整张输入卡片收成落点那条气泡。默认开着
-export const DEFAULT_SEND_FLIGHT = true
-
 // 这个插件拥有的配置字段
 export interface Config {
     // 思考行与过程组是否自己开合。关掉时两块都整块不装
@@ -59,8 +56,6 @@ export interface Config {
     liveDiff: Volatile<boolean>
     // 输出增长和开合后的辅助跟随
     followOnAppear: Volatile<boolean>
-    // 发送那一下是否整张输入卡片收成落点那条气泡（形变）
-    sendFlight: Volatile<boolean>
 }
 
 // 设置表单只投影标了 .volatile() 的字段，也只对带这类字段的条目暴露表单，插件管理页正是靠这一点认出这个条目
@@ -71,7 +66,6 @@ export const Config = Schema.object({
     contextMeterStyle: Schema.union(["gradient", "pie"] as const).default(DEFAULT_CONTEXT_METER_STYLE).volatile(),
     liveDiff: Schema.boolean().default(DEFAULT_LIVE_DIFF).volatile(),
     followOnAppear: Schema.boolean().default(DEFAULT_FOLLOW_ON_APPEAR).volatile(),
-    sendFlight: Schema.boolean().default(DEFAULT_SEND_FLIGHT).volatile(),
 })
 
 // host 侧入口。这一半不持有运行时状态，配置值全部由浏览器侧读写

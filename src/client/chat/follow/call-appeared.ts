@@ -1,5 +1,6 @@
 import {
-    CHAT_FLOW_SELECTOR, CONVERSATION_SCROLL_SELECTOR, FOLLOWING_TAIL_ATTRIBUTE, FOLLOWING_TAIL_SELECTOR, PROCESS_BODY_SELECTOR,
+    CHAT_FLOW_SELECTOR, CONVERSATION_SCROLL_SELECTOR, CONVERSATION_SESSION_ATTRIBUTE, CONVERSATION_SESSION_SELECTOR,
+    FOLLOWING_TAIL_ATTRIBUTE, FOLLOWING_TAIL_SELECTOR, PROCESS_BODY_SELECTOR,
     PROCESS_CONTENT_SELECTOR, PROCESS_EXPANDED_MODE_ATTRIBUTE, PROCESS_GROUP_SELECTOR, SHIMMER_SELECTOR,
 } from "../../dom-contract"
 import {isFoldGlideBusy} from "../fold/fold-glide"
@@ -31,6 +32,7 @@ export function installCallAppearFollow(): CallAppearFollowHandle {
     const groupPortSet = new Set<FollowPort>()
     const pendingPortSet = new Set<FollowPort>()
     const pausedScrollerSet = new WeakSet<HTMLElement>()
+    let lastMainSessionId: string | null = null
 
     const tick = ({time, overloaded}: MotionFrame): void => {
         const folding = isFoldGlideBusy()
@@ -118,10 +120,16 @@ export function installCallAppearFollow(): CallAppearFollowHandle {
         for (const trackedPort of groupPortSet) {
             if (!trackedPort.content.closest(PROCESS_GROUP_SELECTOR)?.querySelector(LIVE_TITLE_SELECTOR)) detach(trackedPort)
         }
+        const sessionId = group ? null
+            : content.closest<HTMLElement>(CONVERSATION_SESSION_SELECTOR)?.getAttribute(CONVERSATION_SESSION_ATTRIBUTE) ?? null
+        const sessionSwitched = isSessionSwitch(lastMainSessionId, sessionId)
+        if (sessionId !== null) lastMainSessionId = sessionId
         // 探针信号晚于第一次排版，第一批思考可能已经撑满组体
         const outerPinned = content.closest(FOLLOWING_TAIL_SELECTOR) !== null
         const newGroup = appearing && outerPinned && !pausedScrollerSet.has(scroller)
-        const following = group ? bottomGap(scroller) <= 1 || newGroup : outerPinned
+        const following = group ? bottomGap(scroller) <= 1 || newGroup : outerPinned || sessionSwitched
+        // 切会话时 dsh 会恢复上一次的阅读位置；自动到最底部先占住底，之后尺寸变化继续由这个 port 跟随
+        if (sessionSwitched) scroller.scrollTop = scroller.scrollHeight
         const port: FollowPort = {
             content, scroller, following, position: null, lastFrame: 0, intentObserver: null,
             lastTop: scroller.scrollTop,
@@ -242,4 +250,8 @@ const LIVE_TITLE_SELECTOR = "button[data-process-activity] " + SHIMMER_SELECTOR
 
 function bottomGap(scroller: HTMLElement): number {
     return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop
+}
+
+export function isSessionSwitch(previousSessionId: string | null, sessionId: string | null): boolean {
+    return previousSessionId !== null && sessionId !== null && previousSessionId !== sessionId
 }

@@ -30,10 +30,6 @@ export const DEFAULT_LIVE_DIFF = true
 // dsh 自己的跟随在结构时刻会掉队，实测一次 run_code 执行里落后到一百四十像素上下，正好把新出现的行推出视野
 export const DEFAULT_FOLLOW_ON_APPEAR = true
 
-// 发送那一下，整张输入卡片收成落点那条气泡。关掉时气泡直接出现在那里
-export const DEFAULT_SEND_FLIGHT = true
-
-
 // host 解析出来的、本插件占用的那个配置条目
 export interface ChatUxSection {
     // 思考行、过程组与程序行是否自己开合，关掉时三块都整块不装
@@ -48,8 +44,6 @@ export interface ChatUxSection {
     liveDiff?: boolean
     // 保留旧字段，主会话和过程组共用输出跟随开关
     followOnAppear?: boolean
-    // 发送那一下是否整张输入卡片收成落点那条气泡（形变）
-    sendFlight?: boolean
 }
 
 

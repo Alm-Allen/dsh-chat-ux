@@ -16,7 +16,6 @@ export type ContextMeterStyle = "gradient" | "pie";
 export declare const DEFAULT_CONTEXT_METER_STYLE: ContextMeterStyle;
 export declare const DEFAULT_LIVE_DIFF = true;
 export declare const DEFAULT_FOLLOW_ON_APPEAR = true;
-export declare const DEFAULT_SEND_FLIGHT = true;
 export interface Config {
     autoFold: Volatile<boolean>;
     caretMotion: Volatile<CaretMotionMode>;
@@ -24,7 +23,6 @@ export interface Config {
     contextMeterStyle: Volatile<ContextMeterStyle>;
     liveDiff: Volatile<boolean>;
     followOnAppear: Volatile<boolean>;
-    sendFlight: Volatile<boolean>;
 }
 export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     autoFold: Schema<boolean, boolean, "volatile-defined">;
@@ -33,7 +31,6 @@ export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     contextMeterStyle: Schema<"gradient" | "pie", "gradient" | "pie", "volatile-defined">;
     liveDiff: Schema<boolean, boolean, "volatile-defined">;
     followOnAppear: Schema<boolean, boolean, "volatile-defined">;
-    sendFlight: Schema<boolean, boolean, "volatile-defined">;
 }>>, Schemastery.ObjectT<NoInfer<{
     autoFold: Schema<boolean, boolean, "volatile-defined">;
     caretMotion: Schema<"off" | "move" | "typing", "off" | "move" | "typing", "volatile-defined">;
@@ -41,6 +38,5 @@ export declare const Config: Schema<Schemastery.ObjectS<NoInfer<{
     contextMeterStyle: Schema<"gradient" | "pie", "gradient" | "pie", "volatile-defined">;
     liveDiff: Schema<boolean, boolean, "volatile-defined">;
     followOnAppear: Schema<boolean, boolean, "volatile-defined">;
-    sendFlight: Schema<boolean, boolean, "volatile-defined">;
 }>>, "plain">;
 export declare function apply(): void;

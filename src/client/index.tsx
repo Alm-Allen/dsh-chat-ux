@@ -27,11 +27,11 @@ import {createFoldWatch} from "./chat/fold/fold-observers"
 import {installProcessFold} from "./chat/fold/process-fold"
 import {installProgramFold} from "./chat/fold/program-fold"
 import {installReasoningFold} from "./chat/fold/reasoning-fold"
-import {installSendFlight} from "./chat/send-flight/send-flight"
+import {installSessionSwitchTurnFold} from "./chat/fold/turn-process-fold"
 import {ChatUxConfigCard} from "./settings/settings-card"
 import {
     DEFAULT_AUTO_FOLD, DEFAULT_CARET_MOTION, DEFAULT_CONTEXT_METER_STYLE,
-    DEFAULT_FOLLOW_ON_APPEAR, DEFAULT_LIVE_DIFF, DEFAULT_SEND_FLIGHT,
+    DEFAULT_FOLLOW_ON_APPEAR, DEFAULT_LIVE_DIFF,
 } from "./settings/settings-scope"
 import type {ChatUxSection, ConfigForm, ContextMeterStyle, LocaleLike} from "./settings/settings-scope"
 import {applyTranscriptViewDefault} from "./settings/transcript-default"
@@ -84,7 +84,6 @@ export function apply(ctx: ClientContext): void {
         contextMeterStyle: DEFAULT_CONTEXT_METER_STYLE,
         liveDiff: DEFAULT_LIVE_DIFF,
         followOn: DEFAULT_FOLLOW_ON_APPEAR,
-        sendFlight: DEFAULT_SEND_FLIGHT,
     }
 
     // 插入符动效不是每一轮现读，而是常驻的 DOM 状态：配置一改就得重新落一次
@@ -114,6 +113,7 @@ export function apply(ctx: ClientContext): void {
         const reasoning = installReasoningFold()
         const process = installProcessFold(defersCollapse)
         const program = installProgramFold()
+        const turnProcessFold = installSessionSwitchTurnFold(defersCollapse)
         // 三块共用同一个观察者：哪一行、哪一组、哪个程序行被碰到由它一处认出来，再分给三块各自的收敛
         const unwatch = createFoldWatch((rows, groups, programs) => {
             reasoning.sync(rows)
@@ -125,6 +125,7 @@ export function apply(ctx: ClientContext): void {
             reasoning.dispose()
             process.dispose()
             program.dispose()
+            turnProcessFold()
         }
     }
 
@@ -145,7 +146,6 @@ export function apply(ctx: ClientContext): void {
         settings.contextMeterStyle = value?.contextMeterStyle ?? DEFAULT_CONTEXT_METER_STYLE
         settings.liveDiff = value?.liveDiff ?? DEFAULT_LIVE_DIFF
         settings.followOn = value?.followOnAppear ?? DEFAULT_FOLLOW_ON_APPEAR
-        settings.sendFlight = value?.sendFlight ?? DEFAULT_SEND_FLIGHT
         caret.resync()
         syncContextMeter()
         syncAutoFold()
@@ -209,10 +209,6 @@ export function apply(ctx: ClientContext): void {
         return true
     }), "dsh-chat-ux: fold glide")
 
-    // 发送气泡的形变：读者按下发送以后，整张输入卡片（连工具栏与草稿）收成落点那条气泡。开关关掉时
-    // 连起点都不量
-    ctx.effect(() => installSendFlight(() => settings.sendFlight), "dsh-chat-ux: send flight")
-
     // 文件变更行同时接管直接调用与程序子调用，实时计数开关只控制准备态
     installFileMutationRow(services.slots, () => settings.liveDiff)
 
@@ -268,8 +264,6 @@ interface ChatUxSettings {
     liveDiff: boolean
     // 工具调用与思考行出现时是否补一次底，改一次就得重落一次（装或卸）
     followOn: boolean
-    // 发送气泡是否走形变（整张卡片收成气泡），改一次就得重落一次
-    sendFlight: boolean
 }
 
 // 与 ui-chat 共享工作步骤展示和收起时机，不在插件设置里另设开关。
