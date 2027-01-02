@@ -32,6 +32,9 @@ export const SHIMMER_ATTRIBUTE = "data-shimmer"
 // 聊天列的滚动容器。dsh 的跟随逻辑挂在它身上，程序化焦点不该把它带动
 export const CONVERSATION_SCROLL_SELECTOR = "[data-conversation-scroll]"
 
+// 空白会话提交后立即切换到 active，必须在捕获提交手势时判断。
+export const HERO_CONVERSATION_SELECTOR = '[data-conversation-content][data-content-phase="hero"]'
+
 /**
  * 跟随开着时 dsh 挂在聊天框架上的语义属性；它没了，就说明跟随已经被关掉。
  * 属性名与选择器两种形式各有人用：前者喂 attributeFilter，后者查页面，两个都写在这里

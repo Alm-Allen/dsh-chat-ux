@@ -1,3 +1,5 @@
+import {motion} from "./scheduler"
+
 /**
  * 把非关键 DOM 装饰放进浏览器空闲片段，避免与宿主的会话渲染争同一帧。
  */
@@ -18,12 +20,17 @@ interface IdleWindow {
 
 export function createIdleLoop(runSlice: (deadline: IdleDeadlineLike) => boolean, timeout: number): IdleLoop {
     const idleWindow = window as unknown as IdleWindow
+    const scope = motion.createScope("idle-work", "decoration")
     let idleHandle: number | null = null
     let fallbackHandle: number | null = null
     let disposed = false
 
     const schedule = (): void => {
         if (disposed || idleHandle !== null || fallbackHandle !== null) return
+        if (motion.backgroundPaused()) {
+            scope.schedule(schedule)
+            return
+        }
         if (idleWindow.requestIdleCallback !== undefined) {
             idleHandle = idleWindow.requestIdleCallback(run, {timeout})
         } else {
@@ -34,13 +41,15 @@ export function createIdleLoop(runSlice: (deadline: IdleDeadlineLike) => boolean
         idleHandle = null
         fallbackHandle = null
         if (disposed) return
-        if (runSlice(deadline)) schedule()
+        // 已经交给浏览器的空闲回调也要让路，恢复时重新申请可用的空闲片段。
+        if (motion.backgroundPaused() || runSlice(deadline)) schedule()
     }
 
     return {
         schedule,
         dispose: () => {
             disposed = true
+            scope.dispose()
             if (idleHandle !== null) idleWindow.cancelIdleCallback?.(idleHandle)
             if (fallbackHandle !== null) window.clearTimeout(fallbackHandle)
             idleHandle = null

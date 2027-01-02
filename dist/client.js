@@ -863,6 +863,22 @@ function createMotionScheduler() {
     let slowFrameCount = 0;
     let recoverAtTime = 0;
     let deferUntil = 0;
+    let pauseCount = 0;
+    const backgroundPaused = () => pauseCount > 0;
+    // 每次提交只释放自己的暂停。等待回显期间没有交互任务就不排空帧。
+    const pauseBackground = () => {
+        pauseCount++;
+        let released = false;
+        return () => {
+            if (released)
+                return;
+            released = true;
+            pauseCount--;
+            if (backgroundPaused() || !pendingJobSet.size || frameHandle !== null)
+                return;
+            frameHandle = requestAnimationFrame(flushFrame);
+        };
+    };
     // 只延后装饰帧，保留队列去重和卸载取消；没有任务时不为倒计时单独排帧。
     const deferDecorations = (duration) => {
         deferUntil = Math.max(deferUntil, performance.now() + duration);
@@ -882,6 +898,8 @@ function createMotionScheduler() {
             overloaded: time < recoverAtTime,
         };
         for (const job of jobList) {
+            if (backgroundPaused() && job.priority !== "interaction")
+                continue;
             if (job.priority === "decoration" && time < deferUntil)
                 continue;
             if (!pendingJobSet.delete(job))
@@ -894,7 +912,7 @@ function createMotionScheduler() {
                 console.error("[chat-ux] 动效执行失败", job.scopeName, error);
             }
         }
-        if (pendingJobSet.size === 0) {
+        if (pendingJobSet.size === 0 || (backgroundPaused() && frameHandle === null)) {
             previousFrameTime = null;
             slowFrameCount = 0;
         }
@@ -913,6 +931,8 @@ function createMotionScheduler() {
             const job = { scopeName, priority, scheduleOrder, run, jobByRunMap };
             jobByRunMap.set(run, job);
             pendingJobSet.add(job);
+            if (backgroundPaused() && priority !== "interaction")
+                return;
             if (frameHandle === null)
                 frameHandle = requestAnimationFrame(flushFrame);
         };
@@ -932,7 +952,7 @@ function createMotionScheduler() {
     }
     // CSS 动画只在新数字进场时读取压力状态，不为它们单独排帧
     const overloaded = () => performance.now() < recoverAtTime;
-    return { createScope, deferDecorations, overloaded };
+    return { createScope, deferDecorations, pauseBackground, backgroundPaused, overloaded };
 }
 // 连续多少个慢帧开始降级，以及降级后保持多久
 const SLOW_FRAME_MS = 32;
@@ -954,7 +974,7 @@ const priorityList = ["interaction", "layout", "decoration"];
  * 所以本插件只认这些属性。一个契约被两个以上的模块读到就放到这里，散在各处各写一份，改一处就会漏一处
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DARK_THEME_ATTRIBUTE = exports.DISCLOSURE_HEADER_SELECTOR = exports.DISCLOSURE_ROW_SELECTOR = exports.PROGRAM_DONE_STATE = exports.PROGRAM_CALL_SELECTOR = exports.PROCESS_CONTENT_SELECTOR = exports.PROCESS_BODY_SELECTOR = exports.MOTION_ATTRIBUTE = exports.MOTION_ROW_SELECTOR = exports.PROCESS_EXPANDED_MODE_ATTRIBUTE = exports.PROCESS_GROUP_SELECTOR = exports.SCROLL_KEYS = exports.COMPOSER_DOCK_SELECTOR = exports.COMPOSER_TEXTAREA_SELECTOR = exports.SUBMISSION_ECHO_SELECTOR = exports.COMPOSER_CARD_SELECTOR = exports.COMPOSER_INPUT_SELECTOR = exports.COMPOSER_SELECTOR = exports.FOLLOW_THRESHOLD_PX = exports.FOLLOWING_TAIL_SELECTOR = exports.FOLLOWING_TAIL_ATTRIBUTE = exports.CONVERSATION_SCROLL_SELECTOR = exports.SHIMMER_ATTRIBUTE = exports.SHIMMER_SELECTOR = exports.RUNNING_STATE = exports.CALL_ROW_SELECTOR = exports.THINK_ROW_SELECTOR = exports.CHAT_FLOW_SELECTOR = void 0;
+exports.DARK_THEME_ATTRIBUTE = exports.DISCLOSURE_HEADER_SELECTOR = exports.DISCLOSURE_ROW_SELECTOR = exports.PROGRAM_DONE_STATE = exports.PROGRAM_CALL_SELECTOR = exports.PROCESS_CONTENT_SELECTOR = exports.PROCESS_BODY_SELECTOR = exports.MOTION_ATTRIBUTE = exports.MOTION_ROW_SELECTOR = exports.PROCESS_EXPANDED_MODE_ATTRIBUTE = exports.PROCESS_GROUP_SELECTOR = exports.SCROLL_KEYS = exports.COMPOSER_DOCK_SELECTOR = exports.COMPOSER_TEXTAREA_SELECTOR = exports.SUBMISSION_ECHO_SELECTOR = exports.COMPOSER_CARD_SELECTOR = exports.COMPOSER_INPUT_SELECTOR = exports.COMPOSER_SELECTOR = exports.FOLLOW_THRESHOLD_PX = exports.FOLLOWING_TAIL_SELECTOR = exports.FOLLOWING_TAIL_ATTRIBUTE = exports.HERO_CONVERSATION_SELECTOR = exports.CONVERSATION_SCROLL_SELECTOR = exports.SHIMMER_ATTRIBUTE = exports.SHIMMER_SELECTOR = exports.RUNNING_STATE = exports.CALL_ROW_SELECTOR = exports.THINK_ROW_SELECTOR = exports.CHAT_FLOW_SELECTOR = void 0;
 // 聊天列
 exports.CHAT_FLOW_SELECTOR = "[data-chat-flow]";
 // 每一行思考行；它的阶段看 data-state
@@ -975,6 +995,8 @@ exports.SHIMMER_SELECTOR = "[data-shimmer]";
 exports.SHIMMER_ATTRIBUTE = "data-shimmer";
 // 聊天列的滚动容器。dsh 的跟随逻辑挂在它身上，程序化焦点不该把它带动
 exports.CONVERSATION_SCROLL_SELECTOR = "[data-conversation-scroll]";
+// 空白会话提交后立即切换到 active，必须在捕获提交手势时判断。
+exports.HERO_CONVERSATION_SELECTOR = '[data-conversation-content][data-content-phase="hero"]';
 /**
  * 跟随开着时 dsh 挂在聊天框架上的语义属性；它没了，就说明跟随已经被关掉。
  * 属性名与选择器两种形式各有人用：前者喂 attributeFilter，后者查页面，两个都写在这里
@@ -3668,14 +3690,20 @@ function findCountReading(program) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.createIdleLoop = createIdleLoop;
 exports.createReverseElementScanner = createReverseElementScanner;
+const scheduler_1 = require("./scheduler");
 function createIdleLoop(runSlice, timeout) {
     const idleWindow = window;
+    const scope = scheduler_1.motion.createScope("idle-work", "decoration");
     let idleHandle = null;
     let fallbackHandle = null;
     let disposed = false;
     const schedule = () => {
         if (disposed || idleHandle !== null || fallbackHandle !== null)
             return;
+        if (scheduler_1.motion.backgroundPaused()) {
+            scope.schedule(schedule);
+            return;
+        }
         if (idleWindow.requestIdleCallback !== undefined) {
             idleHandle = idleWindow.requestIdleCallback(run, { timeout });
         }
@@ -3688,13 +3716,15 @@ function createIdleLoop(runSlice, timeout) {
         fallbackHandle = null;
         if (disposed)
             return;
-        if (runSlice(deadline))
+        // 已经交给浏览器的空闲回调也要让路，恢复时重新申请可用的空闲片段。
+        if (scheduler_1.motion.backgroundPaused() || runSlice(deadline))
             schedule();
     };
     return {
         schedule,
         dispose: () => {
             disposed = true;
+            scope.dispose();
             if (idleHandle !== null)
                 idleWindow.cancelIdleCallback?.(idleHandle);
             if (fallbackHandle !== null)
@@ -5820,6 +5850,7 @@ function installSendFlight(readEnabled) {
         if (activeFlight === null)
             return;
         flight = null;
+        activeFlight.resume?.();
         rowWatcher.disconnect();
         window.clearTimeout(rescue);
         rescue = 0;
@@ -5834,6 +5865,7 @@ function installSendFlight(readEnabled) {
     };
     /** 这一下飞不起来：把替身拆掉。输入卡片一直没藏过，不用还。 */
     const dropHold = (draft) => {
+        draft.resume?.();
         draft.wrapper.remove();
     };
     /**
@@ -5906,6 +5938,7 @@ function installSendFlight(readEnabled) {
         echo.setAttribute(exports.FLYING_ATTRIBUTE, '');
         flight = {
             morph,
+            resume: draft.resume,
             targetAt: { left: box.left, top: box.top },
             shiftedX: 0,
             shiftedY: 0,
@@ -5915,8 +5948,9 @@ function installSendFlight(readEnabled) {
         };
         rowWatcher.observe(document.body, { childList: true, subtree: true });
         rescue = window.setTimeout(settle, send_morph_1.FLIGHT_MS + RESCUE_MARGIN_MS);
-        // 收拢最快的前 80 毫秒只让装饰稍后绘制，消息和滚动照常处理。
-        scheduler_1.motion.deferDecorations(80);
+        // 续聊沿用短暂的装饰让位。首发从提交起已暂停后台工作，直到实际落地才恢复。
+        if (!draft.resume)
+            scheduler_1.motion.deferDecorations(80);
         motionScope.schedule(tick, "update");
         // 落定交给位移那条动画自己。连发时 `flight` 已经换成新的一段，旧的那一轮比对不上、自然不落。
         morph.finished.then(() => {
@@ -5943,7 +5977,16 @@ function installSendFlight(readEnabled) {
         window.clearTimeout(holdTimer);
         holdTimer = 0;
         echoWatcher.disconnect();
-        startFlight(echo, draft);
+        try {
+            startFlight(echo, draft);
+        }
+        catch (error) {
+            // 时间轴创建失败时还没有落地回调，仍需放出真实消息并恢复队列。
+            settle();
+            dropHold(draft);
+            echo.removeAttribute(exports.FLYING_ATTRIBUTE);
+            throw error;
+        }
     });
     /**
      * 挂上这一次的替身：色块（默认），或者整张卡片的克隆。
@@ -5960,14 +6003,11 @@ function installSendFlight(readEnabled) {
         return snapshot === null ? null : (0, send_morph_1.mountGhost)(snapshot, snapshot.box);
     };
     /** 抓一次草稿起点：挂上替身。抓不到就当这一下不是提交——不动手永远安全。 */
-    const captureOrigin = () => {
-        if (!readEnabled())
+    const captureOrigin = (card) => {
+        if (!readEnabled() || !(card instanceof HTMLElement))
             return;
-        const input = document.querySelector(dom_contract_1.COMPOSER_INPUT_SELECTOR);
+        const input = card.querySelector(dom_contract_1.COMPOSER_INPUT_SELECTOR);
         if (!(input instanceof HTMLElement))
-            return;
-        const card = input.closest(dom_contract_1.COMPOSER_CARD_SELECTOR);
-        if (!(card instanceof HTMLElement))
             return;
         // 空草稿不会提交出一条消息；量它只是白花一次快照。
         if ((input.textContent ?? '').trim() === '')
@@ -5975,9 +6015,11 @@ function installSendFlight(readEnabled) {
         // 上一段还挂着（连按两次回车，或者上一次没等到回显）：先收掉再挂新的。**要在量快照之前**：
         // 收掉的那一份正盖在卡片上，留着它量到的是叠了两层的样子。
         releaseHold();
-        origin = mountDraft(input, card);
-        if (origin === null)
+        const frame = mountDraft(input, card);
+        if (frame === null)
             return;
+        origin = card.closest(dom_contract_1.HERO_CONVERSATION_SELECTOR)
+            ? { ...frame, resume: scheduler_1.motion.pauseBackground() } : frame;
         holdTimer = window.setTimeout(releaseHold, HOLD_MS);
         echoWatcher.observe(document.body, { childList: true, subtree: true });
     };
@@ -5997,7 +6039,7 @@ function installSendFlight(readEnabled) {
             return;
         if (!(0, submit_gesture_1.isComposerSubmitEnter)(event, card.hasAttribute(COMPOSER_EXPANDED_ATTRIBUTE)))
             return;
-        captureOrigin();
+        captureOrigin(card);
     };
     const onClick = (event) => {
         if (!(event.target instanceof Element))
@@ -6010,7 +6052,7 @@ function installSendFlight(readEnabled) {
             return;
         if (!(0, submit_gesture_1.isComposerSubmitButton)(button))
             return;
-        captureOrigin();
+        captureOrigin(card);
     };
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('click', onClick, true);
@@ -8897,7 +8939,25 @@ function mountCompactDom(options, chinese) {
         }
         current.sync();
     };
+    const scope = scheduler_1.motion.createScope("compact-projection", "layout");
+    let refreshPending = false;
+    const refreshAll = () => {
+        refreshPending = false;
+        for (const flow of flows.keys())
+            if (!flow.isConnected)
+                refresh(flow);
+        for (const flow of document.querySelectorAll(FLOW))
+            refresh(flow);
+    };
     const observer = new MutationObserver(records => {
+        // 首发会同时换输入区和消息树。落地后只投影最新 DOM，不逐批创建组头、订阅和鲸鱼图集。
+        if (refreshPending)
+            return;
+        if (scheduler_1.motion.backgroundPaused()) {
+            refreshPending = true;
+            scope.schedule(refreshAll);
+            return;
+        }
         const dirty = new Set();
         for (const record of records) {
             const target = record.target;
@@ -8942,9 +9002,9 @@ function mountCompactDom(options, chinese) {
         subtree: true, childList: true,
         attributeFilter: [SESSION, "data-chat-empty", "data-chat-turn", "data-chat-group-key", "data-holding", "aria-expanded", "disabled"],
     });
-    for (const flow of document.querySelectorAll(FLOW))
-        refresh(flow);
+    refreshAll();
     return { dispose() {
+            scope.dispose();
             observer.disconnect();
             for (const item of flows.values())
                 item.dispose();

@@ -15,6 +15,22 @@ export function createMotionScheduler() {
     let slowFrameCount = 0
     let recoverAtTime = 0
     let deferUntil = 0
+    let pauseCount = 0
+
+    const backgroundPaused = (): boolean => pauseCount > 0
+
+    // 每次提交只释放自己的暂停。等待回显期间没有交互任务就不排空帧。
+    const pauseBackground = (): (() => void) => {
+        pauseCount++
+        let released = false
+        return () => {
+            if (released) return
+            released = true
+            pauseCount--
+            if (backgroundPaused() || !pendingJobSet.size || frameHandle !== null) return
+            frameHandle = requestAnimationFrame(flushFrame)
+        }
+    }
 
     // 只延后装饰帧，保留队列去重和卸载取消；没有任务时不为倒计时单独排帧。
     const deferDecorations = (duration: number): void => {
@@ -35,6 +51,7 @@ export function createMotionScheduler() {
             overloaded: time < recoverAtTime,
         }
         for (const job of jobList) {
+            if (backgroundPaused() && job.priority !== "interaction") continue
             if (job.priority === "decoration" && time < deferUntil) continue
             if (!pendingJobSet.delete(job)) continue
             job.jobByRunMap.delete(job.run)
@@ -44,7 +61,7 @@ export function createMotionScheduler() {
                 console.error("[chat-ux] 动效执行失败", job.scopeName, error)
             }
         }
-        if (pendingJobSet.size === 0) {
+        if (pendingJobSet.size === 0 || (backgroundPaused() && frameHandle === null)) {
             previousFrameTime = null
             slowFrameCount = 0
         } else if (frameHandle === null) {
@@ -63,6 +80,7 @@ export function createMotionScheduler() {
             const job = {scopeName, priority, scheduleOrder, run, jobByRunMap}
             jobByRunMap.set(run, job)
             pendingJobSet.add(job)
+            if (backgroundPaused() && priority !== "interaction") return
             if (frameHandle === null) frameHandle = requestAnimationFrame(flushFrame)
         }
         const dispose = (): void => {
@@ -79,7 +97,7 @@ export function createMotionScheduler() {
     }
     // CSS 动画只在新数字进场时读取压力状态，不为它们单独排帧
     const overloaded = (): boolean => performance.now() < recoverAtTime
-    return {createScope, deferDecorations, overloaded}
+    return {createScope, deferDecorations, pauseBackground, backgroundPaused, overloaded}
 }
 
 // 连续多少个慢帧开始降级，以及降级后保持多久

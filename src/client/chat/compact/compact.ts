@@ -105,7 +105,21 @@ function mountCompactDom(options: CompactShellOptions, chinese: boolean) {
         current.sync()
     }
 
+    const scope = scheduler.createScope("compact-projection", "layout")
+    let refreshPending = false
+    const refreshAll = (): void => {
+        refreshPending = false
+        for (const flow of flows.keys()) if (!flow.isConnected) refresh(flow)
+        for (const flow of document.querySelectorAll<HTMLElement>(FLOW)) refresh(flow)
+    }
     const observer = new MutationObserver(records => {
+        // 首发会同时换输入区和消息树。落地后只投影最新 DOM，不逐批创建组头、订阅和鲸鱼图集。
+        if (refreshPending) return
+        if (scheduler.backgroundPaused()) {
+            refreshPending = true
+            scope.schedule(refreshAll)
+            return
+        }
         const dirty = new Set<HTMLElement>()
         for (const record of records) {
             const target = record.target
@@ -140,8 +154,9 @@ function mountCompactDom(options: CompactShellOptions, chinese: boolean) {
         subtree: true, childList: true,
         attributeFilter: [SESSION, "data-chat-empty", "data-chat-turn", "data-chat-group-key", "data-holding", "aria-expanded", "disabled"],
     })
-    for (const flow of document.querySelectorAll<HTMLElement>(FLOW)) refresh(flow)
+    refreshAll()
     return {dispose() {
+        scope.dispose()
         observer.disconnect()
         for (const item of flows.values()) item.dispose()
         flows.clear()

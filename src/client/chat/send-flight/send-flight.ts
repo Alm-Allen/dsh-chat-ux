@@ -10,7 +10,7 @@
  * 回显行必须在起飞那一帧绘制前藏住；后台标签页 rAF 会停，所以另设兜底定时器保证消息一定被放出来。
  */
 import {motion} from "../motion/scheduler"
-import {CHAT_FLOW_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_INPUT_SELECTOR, SUBMISSION_ECHO_SELECTOR} from '../../dom-contract'
+import {CHAT_FLOW_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_INPUT_SELECTOR, HERO_CONVERSATION_SELECTOR, SUBMISSION_ECHO_SELECTOR} from '../../dom-contract'
 import {alphaOf, FLIGHT_MS, mountGhost, mountSlab, morphProgress, riseProgress, snapshotComposer, snapshotSlab} from './send-morph'
 import type {HoldFrame, Morph} from './send-morph'
 import {isComposerSubmitButton, isComposerSubmitEnter} from './submit-gesture'
@@ -58,7 +58,7 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
 
     const motionScope = motion.createScope("send-flight", "interaction")
     /** 最近一次抓到的草稿起点。 */
-    let origin: HoldFrame | null = null
+    let origin: Draft | null = null
     /** 已经认过的回显行。安装时先把页面里躺着的那些认下来——恢复会话时它们也在。 */
     const handled = new WeakSet<Element>()
     /** 正在飞的那一段。读者连发时，最后一段说了算。 */
@@ -93,6 +93,7 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
         const activeFlight = flight
         if (activeFlight === null) return
         flight = null
+        activeFlight.resume?.()
         rowWatcher.disconnect()
         window.clearTimeout(rescue)
         rescue = 0
@@ -106,7 +107,8 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
     }
 
     /** 这一下飞不起来：把替身拆掉。输入卡片一直没藏过，不用还。 */
-    const dropHold = (draft: HoldFrame): void => {
+    const dropHold = (draft: Draft): void => {
+        draft.resume?.()
         draft.wrapper.remove()
     }
 
@@ -152,7 +154,7 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
     }
 
     /** 起一段飞行：把落点、采样、字层与动画补上，然后起跑。 */
-    const startFlight = (echo: HTMLElement, draft: HoldFrame): void => {
+    const startFlight = (echo: HTMLElement, draft: Draft): void => {
         // 上一段还在飞就先收掉它。不收的话旧替身会永远留在页面上（连发一次多一个幽灵），旧的那条真实行
         // 也永远带着「先藏起来」的标记——读者再也看不见那条消息。读者连发时「最后一段说了算」，这一步就是它。
         settle()
@@ -179,6 +181,7 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
         echo.setAttribute(FLYING_ATTRIBUTE, '')
         flight = {
             morph,
+            resume: draft.resume,
             targetAt: {left: box.left, top: box.top},
             shiftedX: 0,
             shiftedY: 0,
@@ -188,8 +191,8 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
         }
         rowWatcher.observe(document.body, {childList: true, subtree: true})
         rescue = window.setTimeout(settle, FLIGHT_MS + RESCUE_MARGIN_MS)
-        // 收拢最快的前 80 毫秒只让装饰稍后绘制，消息和滚动照常处理。
-        motion.deferDecorations(80)
+        // 续聊沿用短暂的装饰让位。首发从提交起已暂停后台工作，直到实际落地才恢复。
+        if (!draft.resume) motion.deferDecorations(80)
         motionScope.schedule(tick, "update")
         // 落定交给位移那条动画自己。连发时 `flight` 已经换成新的一段，旧的那一轮比对不上、自然不落。
         morph.finished.then(() => {
@@ -215,7 +218,15 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
         window.clearTimeout(holdTimer)
         holdTimer = 0
         echoWatcher.disconnect()
-        startFlight(echo, draft)
+        try {
+            startFlight(echo, draft)
+        } catch (error) {
+            // 时间轴创建失败时还没有落地回调，仍需放出真实消息并恢复队列。
+            settle()
+            dropHold(draft)
+            echo.removeAttribute(FLYING_ATTRIBUTE)
+            throw error
+        }
     })
 
     /**
@@ -234,19 +245,19 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
     }
 
     /** 抓一次草稿起点：挂上替身。抓不到就当这一下不是提交——不动手永远安全。 */
-    const captureOrigin = (): void => {
-        if (!readEnabled()) return
-        const input = document.querySelector(COMPOSER_INPUT_SELECTOR)
+    const captureOrigin = (card: Element): void => {
+        if (!readEnabled() || !(card instanceof HTMLElement)) return
+        const input = card.querySelector(COMPOSER_INPUT_SELECTOR)
         if (!(input instanceof HTMLElement)) return
-        const card = input.closest(COMPOSER_CARD_SELECTOR)
-        if (!(card instanceof HTMLElement)) return
         // 空草稿不会提交出一条消息；量它只是白花一次快照。
         if ((input.textContent ?? '').trim() === '') return
         // 上一段还挂着（连按两次回车，或者上一次没等到回显）：先收掉再挂新的。**要在量快照之前**：
         // 收掉的那一份正盖在卡片上，留着它量到的是叠了两层的样子。
         releaseHold()
-        origin = mountDraft(input, card)
-        if (origin === null) return
+        const frame = mountDraft(input, card)
+        if (frame === null) return
+        origin = card.closest(HERO_CONVERSATION_SELECTOR)
+            ? {...frame, resume: motion.pauseBackground()} : frame
         holdTimer = window.setTimeout(releaseHold, HOLD_MS)
         echoWatcher.observe(document.body, {childList: true, subtree: true})
     }
@@ -263,7 +274,7 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
         const card = input.closest(COMPOSER_CARD_SELECTOR)
         if (card === null) return
         if (!isComposerSubmitEnter(event, card.hasAttribute(COMPOSER_EXPANDED_ATTRIBUTE))) return
-        captureOrigin()
+        captureOrigin(card)
     }
 
     const onClick = (event: MouseEvent): void => {
@@ -273,7 +284,7 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
         const button = event.target.closest("button")
         if (button === null || button.closest(COMPOSER_CARD_SELECTOR) !== card) return
         if (!isComposerSubmitButton(button)) return
-        captureOrigin()
+        captureOrigin(card)
     }
 
     document.addEventListener('keydown', onKeyDown, true)
@@ -289,9 +300,14 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
     }
 }
 
+interface Draft extends HoldFrame {
+    readonly resume?: () => void
+}
+
 /** 一段正在飞的动画。`hidden` 会在回显被换掉时改指新来的那一行。 */
 interface Flight {
     readonly morph: Morph
+    readonly resume?: () => void
     /** 起飞那一刻量到的终点位置。终点之后每动一下，差值都从这里算。 */
     readonly targetAt: { readonly left: number; readonly top: number }
     /** 已经补到外层上的差值；没变就不写样式。 */
