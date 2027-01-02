@@ -63,6 +63,7 @@ const send_flight_1 = require("./chat/send-flight/send-flight");
 const settings_card_1 = require("./settings/settings-card");
 const settings_scope_1 = require("./settings/settings-scope");
 const transcript_default_1 = require("./settings/transcript-default");
+const version_1 = require("./version");
 const styles_1 = require("./styles");
 const timeline_section_1 = require("./chat/timeline/timeline-section");
 const compact_1 = require("./chat/compact/compact");
@@ -186,9 +187,9 @@ function apply(ctx) {
         syncSettings();
     }), "dsh-chat-ux: settings mirror");
     ctx.effect(() => caret.dispose, "dsh-chat-ux: caret motion");
-    // dsh 自己按客户端给「工作步骤展示」的默认值：桌面端「标准」、网页端「详细」。这个插件的过程组行为
-    // 是照着「标准」与「简洁」两档做的，所以网页端在读者没自己选过时补一次「标准」；读者选过之后一次都不再动手
-    ctx.effect(() => (0, transcript_default_1.applyTranscriptViewDefault)(services.configForms), "dsh-chat-ux: work details default");
+    // dsh 自己按客户端给「工作步骤展示」的默认值；插件在每次自身版本更新后切一次简洁，
+    // 同一版本内读者改过之后不再动手。没选过且不是更新时仍补一次「标准」。
+    ctx.effect(() => (0, transcript_default_1.applyTranscriptViewDefault)(services.configForms, version_1.CHAT_UX_VERSION), "dsh-chat-ux: work details default");
     // 思考行、过程组与程序行归同一个开关：dsh 把每一行思考行都发成收起的，也没有为它暴露任何设置；
     // 简洁与标准两档下，运行中的过程组体初始也是收起的；程序行初始同样是收起的。
     // 三处都在过程还在跑时开着、这一段结束再收回去
@@ -4874,7 +4875,7 @@ const MAX_TRAIL_PX = 240;
     __registry["chat/compact/compact-styles.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.COMPACT_SECTION_CSS = exports.COMPACT_SHELL_CSS = exports.ONLY_THINKING_SELECTOR = exports.COMPACT_TIMER_ATTRIBUTE = exports.COMPACT_MOTION_ATTRIBUTE = exports.COMPACT_HEAD_ATTRIBUTE = exports.COMPACT_BODY_ATTRIBUTE = exports.COMPACT_FLOW_ATTRIBUTE = exports.COMPACT_MODE_EVENT = exports.COMPACT_SELECTOR = exports.COMPACT_ATTRIBUTE = void 0;
+exports.COMPACT_SECTION_CSS = exports.COMPACT_SHELL_CSS = exports.ONLY_THINKING_SELECTOR = exports.COMPACT_SCROLL_DOWN_ATTRIBUTE = exports.COMPACT_SCROLL_UP_ATTRIBUTE = exports.COMPACT_TIMER_ATTRIBUTE = exports.COMPACT_MOTION_ATTRIBUTE = exports.COMPACT_HEAD_ATTRIBUTE = exports.COMPACT_BODY_ATTRIBUTE = exports.COMPACT_FLOW_ATTRIBUTE = exports.COMPACT_MODE_EVENT = exports.COMPACT_SELECTOR = exports.COMPACT_ATTRIBUTE = void 0;
 exports.isInsideCompact = isInsideCompact;
 exports.formatCompactElapsed = formatCompactElapsed;
 /** 只改变简洁档的流程排版。消息和过程组仍由原生渲染器持有。 */
@@ -4888,6 +4889,8 @@ exports.COMPACT_BODY_ATTRIBUTE = "data-chat-ux-compact-body";
 exports.COMPACT_HEAD_ATTRIBUTE = "data-chat-ux-compact-head";
 exports.COMPACT_MOTION_ATTRIBUTE = "data-chat-ux-compact-motion";
 exports.COMPACT_TIMER_ATTRIBUTE = "data-chat-ux-compact-timer";
+exports.COMPACT_SCROLL_UP_ATTRIBUTE = "data-chat-ux-compact-scroll-up";
+exports.COMPACT_SCROLL_DOWN_ATTRIBUTE = "data-chat-ux-compact-scroll-down";
 exports.ONLY_THINKING_SELECTOR = '[data-chat-group-key]:has([data-chat-group-part="reasoning"]):not(:has([data-step-process-content] > [data-chat-flow-key]:not([data-chat-group-part="reasoning"])))';
 /**
  * 元素是否处在简洁档标记内；折叠模块据此让开原生自动开合。
@@ -4910,7 +4913,7 @@ function formatCompactElapsed(elapsedMs, chinese) {
 // 原生轮次耗时按钮在主文档，运行时和分段标题在投影层，两者共用思考行的字号。
 const HEADER_TYPE = `
   font-size: max(11px, calc(var(--dsh-content-font-size, 14px) - 2px));
-  color: var(--dsw-alias-label-primary, inherit);
+  color: var(--dsw-alias-label-tertiary, #80838b);
 `;
 exports.COMPACT_SHELL_CSS = `
 html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [slot^="dsh-title-"] button[data-turn-process] {
@@ -4938,6 +4941,15 @@ html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [slot^="dsh-body-"] [da
   overflow: visible;
   scrollbar-gutter: auto;
   mask-image: none;
+}
+
+/* 简洁档只保留轮次层的组头；原生过程组不再叠加自己的组头，组体始终直接展开 */
+html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [slot^="dsh-body-"][data-step-process] > div:has(> button[data-process-activity]) {
+  display: none;
+}
+html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [slot^="dsh-body-"] [data-step-process-body][hidden] {
+  display: block !important;
+  content-visibility: visible !important;
 }
 
 html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [data-chat-steering-batch="start"] {
@@ -5003,7 +5015,7 @@ section { display: contents; }
 [data-chat-ux-compact-timer] {
   flex: none;
   padding-left: 8px;
-  color: inherit;
+  color: var(--dsw-alias-label-tertiary, #80838b);
   font-family: var(--ds-font-family-code);
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -5019,19 +5031,21 @@ section { display: contents; }
   overflow-anchor: none;
 }
 [data-chat-ux-compact-body][hidden="until-found"] { height: 0; overflow: clip; }
-/* 阴影贴在滚动区上沿，不占内容高度；空段自然裁掉，折叠时不留痕。 */
-[data-chat-ux-compact-body]:not([hidden])::before {
-  content: "";
-  display: block;
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  height: 0;
-  pointer-events: none;
-  box-shadow: 0 0 8px 1px rgb(0 0 0 / 22%);
+/* 沿用宿主过程组的滚动边缘淡出，只在内容还能往对应方向滚动时出现。 */
+[data-chat-ux-compact-body][${exports.COMPACT_SCROLL_UP_ATTRIBUTE}] {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 100%);
 }
-:host-context(body[data-ds-dark-theme]) [data-chat-ux-compact-body]:not([hidden])::before {
-  box-shadow: 0 0 8px 1px rgb(0 0 0 / 48%);
+[data-chat-ux-compact-body][${exports.COMPACT_SCROLL_DOWN_ATTRIBUTE}] {
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%);
+}
+[data-chat-ux-compact-body][${exports.COMPACT_SCROLL_UP_ATTRIBUTE}][${exports.COMPACT_SCROLL_DOWN_ATTRIBUTE}] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
 }
 [data-chat-ux-compact-body] > div { display: flex; flex-direction: column; min-width: 0; }
 slot::slotted([slot^="dsh-body-"]) { flex: none; min-width: 0; }
@@ -8016,17 +8030,41 @@ exports.applyTranscriptViewDefault = applyTranscriptViewDefault;
 const CHAT_SETTINGS_NAMESPACE = "ui-chat";
 const TRANSCRIPT_VIEW_FIELD = "transcriptView";
 const TRANSCRIPT_VIEW_STANDARD = "standard";
-// 表单就绪之前等着，就绪之后写一次就撒手；不可写、或被版本号围栏挡回来时不再纠缠，下次加载页面时再说
-function applyTranscriptViewDefault(forms) {
+const TRANSCRIPT_VIEW_COMPACT = "compact";
+const COMPACT_SWITCHED_VERSION_KEY = "dsh-chat-ux:compact-switched-version";
+function applyTranscriptViewDefault(forms, version, storage = browserStorage()) {
     const form = forms.get(CHAT_SETTINGS_NAMESPACE);
     let written = false;
+    let migrationAttemptedVersion = null;
+    let migrationInFlight = false;
     const fillDefaultOnce = () => {
-        if (written)
+        if (migrationInFlight)
             return;
         const snapshot = form.getSnapshot();
         if (snapshot.status !== "ready")
             return;
         if (snapshot.writable === false)
+            return;
+        if (storage !== null) {
+            const storedVersion = readStoredVersion(storage);
+            if (storedVersion !== undefined && shouldSwitchToCompact(version, storedVersion)) {
+                if (migrationAttemptedVersion === version)
+                    return;
+                migrationAttemptedVersion = version;
+                migrationInFlight = true;
+                void form.set(TRANSCRIPT_VIEW_FIELD, TRANSCRIPT_VIEW_COMPACT).then(accepted => {
+                    migrationInFlight = false;
+                    if (accepted) {
+                        written = true;
+                        writeStoredVersion(storage, version);
+                    }
+                }, () => {
+                    migrationInFlight = false;
+                });
+                return;
+            }
+        }
+        if (written)
             return;
         const userSection = snapshot.user;
         const selectedMode = typeof userSection === "object" && userSection !== null
@@ -8042,6 +8080,101 @@ function applyTranscriptViewDefault(forms) {
     fillDefaultOnce();
     return form.subscribe(fillDefaultOnce);
 }
+function browserStorage() {
+    if (typeof window === "undefined")
+        return null;
+    try {
+        return window.localStorage;
+    }
+    catch (_error) {
+        return null;
+    }
+}
+function readStoredVersion(storage) {
+    try {
+        return storage.getItem(COMPACT_SWITCHED_VERSION_KEY);
+    }
+    catch (_error) {
+        return undefined;
+    }
+}
+function writeStoredVersion(storage, version) {
+    try {
+        storage.setItem(COMPACT_SWITCHED_VERSION_KEY, version);
+    }
+    catch (_error) {
+        // 存储不可写时这次切换无法记下，下一次加载会再试一次
+    }
+}
+function shouldSwitchToCompact(currentVersion, storedVersion) {
+    if (storedVersion === null || storedVersion.trim() === "")
+        return true;
+    const current = parseVersion(currentVersion);
+    const stored = parseVersion(storedVersion);
+    if (current === null)
+        return false;
+    if (stored === null)
+        return true;
+    return compareVersions(current, stored) > 0;
+}
+function parseVersion(version) {
+    const withoutBuild = version.split("+")[0] ?? "";
+    const dash = withoutBuild.indexOf("-");
+    const coreText = dash === -1 ? withoutBuild : withoutBuild.slice(0, dash);
+    const prereleaseText = dash === -1 ? "" : withoutBuild.slice(dash + 1);
+    if (coreText === "")
+        return null;
+    const parts = coreText.split(".");
+    if (parts.some(part => !/^\d+$/.test(part)))
+        return null;
+    return {
+        core: parts.map(part => Number(part)),
+        prerelease: prereleaseText === "" ? [] : prereleaseText.split("."),
+    };
+}
+function compareVersions(left, right) {
+    const coreLength = Math.max(left.core.length, right.core.length);
+    for (let index = 0; index < coreLength; index++) {
+        const difference = (left.core[index] ?? 0) - (right.core[index] ?? 0);
+        if (difference !== 0)
+            return difference;
+    }
+    if (left.prerelease.length === 0 && right.prerelease.length === 0)
+        return 0;
+    if (left.prerelease.length === 0)
+        return 1;
+    if (right.prerelease.length === 0)
+        return -1;
+    const prereleaseLength = Math.max(left.prerelease.length, right.prerelease.length);
+    for (let index = 0; index < prereleaseLength; index++) {
+        const leftPart = left.prerelease[index];
+        const rightPart = right.prerelease[index];
+        if (leftPart === undefined)
+            return -1;
+        if (rightPart === undefined)
+            return 1;
+        if (leftPart === rightPart)
+            continue;
+        const leftNumber = /^\d+$/.test(leftPart) ? Number(leftPart) : null;
+        const rightNumber = /^\d+$/.test(rightPart) ? Number(rightPart) : null;
+        if (leftNumber !== null && rightNumber !== null)
+            return leftNumber - rightNumber;
+        if (leftNumber !== null)
+            return -1;
+        if (rightNumber !== null)
+            return 1;
+        return leftPart < rightPart ? -1 : 1;
+    }
+    return 0;
+}
+    };
+
+    __registry["version.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.CHAT_UX_VERSION = void 0;
+// 由 scripts/wrap-client.cjs 按 package.json 的版本号替换后再打包
+exports.CHAT_UX_VERSION = "0.9.0";
     };
 
     __registry["styles.js"] = function (module, exports, require) {
@@ -8974,13 +9107,13 @@ function projectFlow(flow, sessionId, options, chinese, playback) {
                     placements.set(row, section.slot.name);
             }
             after = section.after.name;
-            const native = first && !part.live ? control.querySelector(NATIVE_CONTROL) : null;
+            const native = !part.live ? control.querySelector(NATIVE_CONTROL) : null;
             const liveNow = part.live && !elements[part.end]?.hasAttribute("data-holding");
             if (live?.section === section && !liveNow) {
                 live.dispose();
                 live = undefined;
             }
-            section.update(liveNow, native, part.info.interrupted === true);
+            section.update(liveNow, native, part.info.interrupted === true, part.answerOutside === true, first, part.openSegment === true);
             if (!liveNow)
                 continue;
             running = true;
@@ -9005,6 +9138,7 @@ function projectFlow(flow, sessionId, options, chinese, playback) {
         for (const [anchor, section] of sections) {
             if (used.has(anchor))
                 continue;
+            section.dispose();
             section.element.remove();
             sections.delete(anchor);
         }
@@ -9022,6 +9156,9 @@ function projectFlow(flow, sessionId, options, chinese, playback) {
     };
     return { sessionId, sync, dispose() {
             live?.dispose();
+            for (const section of sections.values())
+                section.dispose();
+            sections.clear();
             for (const row of assigned)
                 row.removeAttribute("slot");
             root.replaceChildren(original);
@@ -9047,8 +9184,23 @@ function createSection(id, chinese) {
     const after = document.createElement("slot");
     after.name = `dsh-after-${id}`;
     element.append(title, button, body, after);
+    const syncScrollEdges = () => {
+        if (body.hasAttribute("hidden")) {
+            body.removeAttribute(compact_styles_1.COMPACT_SCROLL_UP_ATTRIBUTE);
+            body.removeAttribute(compact_styles_1.COMPACT_SCROLL_DOWN_ATTRIBUTE);
+            return;
+        }
+        const scrollRange = body.scrollHeight - body.clientHeight;
+        body.toggleAttribute(compact_styles_1.COMPACT_SCROLL_UP_ATTRIBUTE, body.scrollTop > 1);
+        body.toggleAttribute(compact_styles_1.COMPACT_SCROLL_DOWN_ATTRIBUTE, body.scrollTop < scrollRange - 1);
+    };
+    const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(syncScrollEdges) : null;
+    resizeObserver?.observe(body);
+    resizeObserver?.observe(content);
+    body.addEventListener("scroll", syncScrollEdges);
     let mode;
     let nativeButton = null;
+    let answerCollapsed = false;
     const setOpen = (open) => {
         if (button.getAttribute("aria-expanded") === String(open) && body.hasAttribute("hidden") !== open)
             return;
@@ -9057,6 +9209,7 @@ function createSection(id, chinese) {
         else
             body.setAttribute("hidden", "until-found");
         button.setAttribute("aria-expanded", String(open));
+        syncScrollEdges();
     };
     button.onclick = () => setOpen(body.hasAttribute("hidden"));
     body.addEventListener("beforematch", () => {
@@ -9065,28 +9218,43 @@ function createSection(id, chinese) {
         setOpen(true);
     });
     return { element, title, button, body, content, slot, after,
-        update(active, native, interrupted) {
+        // answerOutside 为真时最终正文已经移出收纳区，组体先收起，运行中的组头仍保留；
+        // openSegment 是轮次运行中被追加消息断出的前一段，正文出现前保持展开且不显示组头
+        update(active, native, interrupted, answerOutside = false, nativeOwned = true, openSegment = false) {
             // 正常结束沿用原生时长按钮及其开合状态；插话使它不可用时，各段自己开合。
             nativeButton = native && !native.disabled ? native : null;
-            const next = active ? "live" : nativeButton ? "native" : "closed";
+            const next = openSegment ? "open" : active ? "live" : nativeOwned && nativeButton ? "native" : "closed";
             if (next === "native")
                 setOpen(nativeButton?.getAttribute("aria-expanded") === "true");
-            const hideTitle = native !== null && !nativeButton;
-            if (mode === next && title.hidden === hideTitle)
+            const hideTitle = nativeOwned && native !== null && !nativeButton;
+            const desiredTitleHidden = next === "open" || hideTitle;
+            const answerChanged = answerCollapsed !== answerOutside;
+            if (mode === next && title.hidden === desiredTitleHidden && !answerChanged)
                 return;
             const changed = mode !== next;
             mode = next;
-            title.hidden = hideTitle;
-            button.hidden = mode === "native";
+            answerCollapsed = answerOutside;
+            title.hidden = desiredTitleHidden;
+            button.hidden = mode === "native" || mode === "open";
             button.toggleAttribute("data-live", active);
             if (mode === "native")
                 return;
+            if (mode === "open") {
+                if (changed)
+                    setOpen(true);
+                return;
+            }
             if (changed)
-                setOpen(active || interrupted);
+                setOpen((active || interrupted) && !answerOutside);
+            else if (answerChanged)
+                setOpen(!answerOutside && active);
             if (!active)
                 button.textContent = native?.textContent?.trim() || (chinese ? "工作过程" : "Work details");
         },
-    };
+        dispose() {
+            resizeObserver?.disconnect();
+            body.removeEventListener("scroll", syncScrollEdges);
+        }, };
 }
 function mountLiveHeader(section, start, options, sessionId, chinese, playback) {
     const { button, body, content } = section;
@@ -10461,6 +10629,7 @@ exports.COMPACT_MOTION_CSS = `
 /* 简洁组头的粒子鲸鱼图标与有界单行文字 */
 [${A.icon}] {
   --dsh-chat-ux-compact-blue: var(--dsw-static-deepseek-450, rgb(86, 134, 254));
+  --dsh-chat-ux-compact-glow: rgb(86 134 254 / 50%);
   overflow: hidden;
   contain: paint;
   display: block;
@@ -10468,10 +10637,14 @@ exports.COMPACT_MOTION_CSS = `
   width: ${whale_1.whale.ICON_SIZE_PX}px;
   height: ${whale_1.whale.ICON_SIZE_PX}px;
   margin-inline-end: 8px;
+  filter:
+    drop-shadow(0 0 1px var(--dsh-chat-ux-compact-glow))
+    drop-shadow(0 0 3px var(--dsh-chat-ux-compact-glow));
 }
 
 :host-context(body[data-ds-dark-theme]) [${A.icon}] {
   --dsh-chat-ux-compact-blue: var(--dsw-static-deepseek-400, rgb(122, 170, 255));
+  --dsh-chat-ux-compact-glow: rgb(122 170 255 / 42%);
 }
 
 [${A.rows}] {
@@ -10761,8 +10934,8 @@ function createWhaleRenderer() {
             const sphereRadius = 0.495 + 0.16 * depth;
             const whaleRadius = model.targetRadius[index] ?? 0.64;
             const radius = sphereRadius * (1 - blend) + whaleRadius * blend;
-            const sphereAlpha = (0.36 + 0.6 * depth) * (index < model.count / 2 ? 1 : 0.12);
-            const whaleAlpha = index < points.length ? 0.8 + 0.12 * sz : index < model.targetCount ? 0.62 : 0;
+            const sphereAlpha = (0.56 + 0.44 * depth) * (index < model.count / 2 ? 1 : 0.24);
+            const whaleAlpha = index < points.length ? 0.95 + 0.05 * sz : index < model.targetCount ? 0.86 : 0;
             context.globalAlpha = sphereAlpha * (1 - blend) + whaleAlpha * blend;
             context.beginPath();
             context.arc(x, y, radius, 0, TAU);
@@ -10837,22 +11010,43 @@ function planTurnSections(rows, readInfo) {
         }
         const info = readInfo(control, replies, index);
         const answer = info.answerKey === undefined ? replies.at(-1) : info.answerKey;
+        let finalAnswerStarted = false;
+        if (control.empty && answer) {
+            const lastStart = starts.at(-1) ?? index + 1;
+            for (let i = end - 1; i >= lastStart; i--) {
+                if (rows[i]?.nodeKey !== answer || rows[i]?.kind !== "assistant-step")
+                    continue;
+                finalAnswerStarted = !rows.slice(i + 1, end).some(row => !row.onlyThinking);
+                break;
+            }
+        }
         for (const [part, start] of starts.entries()) {
             const last = part === starts.length - 1;
             const live = control.empty && last;
+            const openSegment = control.empty && !last && !finalAnswerStarted;
             let limit = last ? end : (starts[part + 1] ?? end) - 1;
-            // 流式正文还可能继续调工具。等宿主落定最终步骤后，才将其留在主聊天流。
-            if (last && !control.empty && answer) {
+            let answerOutside = false;
+            if (last && answer) {
                 for (let i = limit - 1; i >= start; i--) {
                     if (rows[i]?.nodeKey !== answer || rows[i]?.kind !== "assistant-step")
                         continue;
+                    // 运行中的阶段正文后面还能接着工具行；只有它确实是最后一段可见内容时，
+                    // 才当作最终正文提前移出。随后工具行到来会触发重排，把它收回过程段。
+                    if (live && rows.slice(i + 1, limit).some(row => !row.onlyThinking))
+                        break;
                     limit = i;
+                    answerOutside = live;
                     break;
                 }
             }
-            if (!live && !rows.slice(start, limit).some(row => !row.onlyThinking))
+            const hasVisibleProcess = rows.slice(start, limit).some(row => !row.onlyThinking);
+            if ((!live || answerOutside) && !hasVisibleProcess)
                 continue;
-            sections.push({ control: index, start, end: limit, live, info });
+            sections.push({
+                control: index, start, end: limit, live, info,
+                ...(answerOutside ? { answerOutside: true } : {}),
+                ...(openSegment ? { openSegment: true } : {}),
+            });
         }
         index = end - 1;
     }

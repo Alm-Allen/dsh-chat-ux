@@ -8,8 +8,8 @@ import {planTurnSections, type TurnInfo, type TurnRow} from "./turn-plan"
 import {createWhalePlayback} from "./whale-playback"
 import {
     COMPACT_ATTRIBUTE, COMPACT_BODY_ATTRIBUTE, COMPACT_FLOW_ATTRIBUTE, COMPACT_HEAD_ATTRIBUTE,
-    COMPACT_MODE_EVENT, COMPACT_MOTION_ATTRIBUTE, COMPACT_SECTION_CSS, COMPACT_TIMER_ATTRIBUTE,
-    formatCompactElapsed, ONLY_THINKING_SELECTOR,
+    COMPACT_MODE_EVENT, COMPACT_MOTION_ATTRIBUTE, COMPACT_SCROLL_DOWN_ATTRIBUTE, COMPACT_SCROLL_UP_ATTRIBUTE,
+    COMPACT_SECTION_CSS, COMPACT_TIMER_ATTRIBUTE, formatCompactElapsed, ONLY_THINKING_SELECTOR,
 } from "./compact-styles"
 
 // 宿主 ui-chat 表单里简洁档唯一需要的字段
@@ -241,13 +241,16 @@ function projectFlow(
                 if (row) placements.set(row, section.slot.name)
             }
             after = section.after.name
-            const native = first && !part.live ? control.querySelector<HTMLButtonElement>(NATIVE_CONTROL) : null
+            const native = !part.live ? control.querySelector<HTMLButtonElement>(NATIVE_CONTROL) : null
             const liveNow = part.live && !elements[part.end]?.hasAttribute("data-holding")
             if (live?.section === section && !liveNow) {
                 live.dispose()
                 live = undefined
             }
-            section.update(liveNow, native, part.info.interrupted === true)
+            section.update(
+                liveNow, native, part.info.interrupted === true,
+                part.answerOutside === true, first, part.openSegment === true,
+            )
             if (!liveNow) continue
             running = true
             if (clock?.control !== control) clock = {control, start: part.info.startTime ?? Date.now()}
@@ -268,6 +271,7 @@ function projectFlow(
         }
         for (const [anchor, section] of sections) {
             if (used.has(anchor)) continue
+            section.dispose()
             section.element.remove()
             sections.delete(anchor)
         }
@@ -283,6 +287,8 @@ function projectFlow(
     }
     return {sessionId, sync, dispose() {
         live?.dispose()
+        for (const section of sections.values()) section.dispose()
+        sections.clear()
         for (const row of assigned) row.removeAttribute("slot")
         root.replaceChildren(original)
         flow.removeAttribute(COMPACT_FLOW_ATTRIBUTE)
@@ -308,13 +314,29 @@ function createSection(id: number, chinese: boolean) {
     const after = document.createElement("slot")
     after.name = `dsh-after-${id}`
     element.append(title, button, body, after)
-    let mode: "live" | "native" | "closed" | undefined
+    const syncScrollEdges = (): void => {
+        if (body.hasAttribute("hidden")) {
+            body.removeAttribute(COMPACT_SCROLL_UP_ATTRIBUTE)
+            body.removeAttribute(COMPACT_SCROLL_DOWN_ATTRIBUTE)
+            return
+        }
+        const scrollRange = body.scrollHeight - body.clientHeight
+        body.toggleAttribute(COMPACT_SCROLL_UP_ATTRIBUTE, body.scrollTop > 1)
+        body.toggleAttribute(COMPACT_SCROLL_DOWN_ATTRIBUTE, body.scrollTop < scrollRange - 1)
+    }
+    const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(syncScrollEdges) : null
+    resizeObserver?.observe(body)
+    resizeObserver?.observe(content)
+    body.addEventListener("scroll", syncScrollEdges)
+    let mode: "live" | "native" | "closed" | "open" | undefined
     let nativeButton: HTMLButtonElement | null = null
+    let answerCollapsed = false
     const setOpen = (open: boolean): void => {
         if (button.getAttribute("aria-expanded") === String(open) && body.hasAttribute("hidden") !== open) return
         if (open) body.removeAttribute("hidden")
         else body.setAttribute("hidden", "until-found")
         button.setAttribute("aria-expanded", String(open))
+        syncScrollEdges()
     }
     button.onclick = () => setOpen(body.hasAttribute("hidden"))
     body.addEventListener("beforematch", () => {
@@ -322,21 +344,42 @@ function createSection(id: number, chinese: boolean) {
         setOpen(true)
     })
     return {element, title, button, body, content, slot, after,
-        update(active: boolean, native: HTMLButtonElement | null, interrupted: boolean) {
+        // answerOutside 为真时最终正文已经移出收纳区，组体先收起，运行中的组头仍保留；
+        // openSegment 是轮次运行中被追加消息断出的前一段，正文出现前保持展开且不显示组头
+        update(
+            active: boolean,
+            native: HTMLButtonElement | null,
+            interrupted: boolean,
+            answerOutside = false,
+            nativeOwned = true,
+            openSegment = false,
+        ) {
             // 正常结束沿用原生时长按钮及其开合状态；插话使它不可用时，各段自己开合。
             nativeButton = native && !native.disabled ? native : null
-            const next = active ? "live" : nativeButton ? "native" : "closed"
+            const next = openSegment ? "open" : active ? "live" : nativeOwned && nativeButton ? "native" : "closed"
             if (next === "native") setOpen(nativeButton?.getAttribute("aria-expanded") === "true")
-            const hideTitle = native !== null && !nativeButton
-            if (mode === next && title.hidden === hideTitle) return
+            const hideTitle = nativeOwned && native !== null && !nativeButton
+            const desiredTitleHidden = next === "open" || hideTitle
+            const answerChanged = answerCollapsed !== answerOutside
+            if (mode === next && title.hidden === desiredTitleHidden && !answerChanged) return
             const changed = mode !== next
             mode = next
-            title.hidden = hideTitle
-            button.hidden = mode === "native"
+            answerCollapsed = answerOutside
+            title.hidden = desiredTitleHidden
+            button.hidden = mode === "native" || mode === "open"
             button.toggleAttribute("data-live", active)
             if (mode === "native") return
-            if (changed) setOpen(active || interrupted)
+            if (mode === "open") {
+                if (changed) setOpen(true)
+                return
+            }
+            if (changed) setOpen((active || interrupted) && !answerOutside)
+            else if (answerChanged) setOpen(!answerOutside && active)
             if (!active) button.textContent = native?.textContent?.trim() || (chinese ? "工作过程" : "Work details")
+        },
+        dispose() {
+            resizeObserver?.disconnect()
+            body.removeEventListener("scroll", syncScrollEdges)
         },
     }
 }

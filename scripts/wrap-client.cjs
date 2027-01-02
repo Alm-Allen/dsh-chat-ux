@@ -24,6 +24,7 @@ const REQUIRE_PATTERN = /require\(\s*(["'])(\.\.?\/[^"']+)\1\s*\)/g;
 
 const packageJson = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const PACKAGE_NAME = packageJson.name;
+const PACKAGE_VERSION = packageJson.version;
 
 function collectJavaScriptFiles(dir, relativeDir, files) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -84,8 +85,9 @@ function collectModulesInOrder(moduleKeys) {
 }
 
 function renderBundle(moduleKeys, orderedKeys) {
+  const versionLiteral = JSON.stringify(PACKAGE_VERSION);
   const modules = orderedKeys.map((key) => {
-    const source = moduleKeys.get(key);
+    const source = moduleKeys.get(key).replaceAll('"__DSH_CHAT_UX_VERSION__"', versionLiteral);
     const body = source.endsWith("\n") ? source : `${source}\n`;
     return `    __registry[${JSON.stringify(key)}] = function (module, exports, require) {\n${body}    };\n`;
   });
@@ -151,6 +153,9 @@ function main() {
   }
   const orderedKeys = collectModulesInOrder(moduleKeys);
   const bundle = renderBundle(moduleKeys, orderedKeys);
+  if (bundle.includes("__DSH_CHAT_UX_VERSION__")) {
+    throw new Error(`${PACKAGE_NAME}: 客户端版本号占位符没有被替换`);
+  }
   const typesSource = path.join(BUILD_CLIENT_DIR, "index.d.ts");
   if (!fs.existsSync(typesSource)) {
     throw new Error(`${PACKAGE_NAME}: 找不到 ${path.relative(ROOT, typesSource)}`);

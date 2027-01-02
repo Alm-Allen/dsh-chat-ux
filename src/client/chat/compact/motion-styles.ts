@@ -34,6 +34,7 @@ export const COMPACT_MOTION_CSS = `
 /* 简洁组头的粒子鲸鱼图标与有界单行文字 */
 [${A.icon}] {
   --dsh-chat-ux-compact-blue: var(--dsw-static-deepseek-450, rgb(86, 134, 254));
+  --dsh-chat-ux-compact-glow: rgb(86 134 254 / 50%);
   overflow: hidden;
   contain: paint;
   display: block;
@@ -41,10 +42,14 @@ export const COMPACT_MOTION_CSS = `
   width: ${whale.ICON_SIZE_PX}px;
   height: ${whale.ICON_SIZE_PX}px;
   margin-inline-end: 8px;
+  filter:
+    drop-shadow(0 0 1px var(--dsh-chat-ux-compact-glow))
+    drop-shadow(0 0 3px var(--dsh-chat-ux-compact-glow));
 }
 
 :host-context(body[data-ds-dark-theme]) [${A.icon}] {
   --dsh-chat-ux-compact-blue: var(--dsw-static-deepseek-400, rgb(122, 170, 255));
+  --dsh-chat-ux-compact-glow: rgb(122 170 255 / 42%);
 }
 
 [${A.rows}] {

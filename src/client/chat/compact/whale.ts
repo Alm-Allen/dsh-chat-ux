@@ -170,8 +170,8 @@ export function createWhaleRenderer() {
             const sphereRadius = 0.495 + 0.16 * depth
             const whaleRadius = model.targetRadius[index] ?? 0.64
             const radius = sphereRadius * (1 - blend) + whaleRadius * blend
-            const sphereAlpha = (0.36 + 0.6 * depth) * (index < model.count / 2 ? 1 : 0.12)
-            const whaleAlpha = index < points.length ? 0.8 + 0.12 * sz : index < model.targetCount ? 0.62 : 0
+            const sphereAlpha = (0.56 + 0.44 * depth) * (index < model.count / 2 ? 1 : 0.24)
+            const whaleAlpha = index < points.length ? 0.95 + 0.05 * sz : index < model.targetCount ? 0.86 : 0
             context.globalAlpha = sphereAlpha * (1 - blend) + whaleAlpha * blend
             context.beginPath()
             context.arc(x, y, radius, 0, TAU)

@@ -35,6 +35,7 @@ import {
 } from "./settings/settings-scope"
 import type {ChatUxSection, ConfigForm, ContextMeterStyle, LocaleLike} from "./settings/settings-scope"
 import {applyTranscriptViewDefault} from "./settings/transcript-default"
+import {CHAT_UX_VERSION} from "./version"
 import {ALL_CSS, STYLE_ID} from "./styles"
 import {installTimelineSection} from "./chat/timeline/timeline-section"
 import {installCompactShell} from "./chat/compact/compact"
@@ -170,9 +171,9 @@ export function apply(ctx: ClientContext): void {
     )
     ctx.effect(() => caret.dispose, "dsh-chat-ux: caret motion")
 
-    // dsh 自己按客户端给「工作步骤展示」的默认值：桌面端「标准」、网页端「详细」。这个插件的过程组行为
-    // 是照着「标准」与「简洁」两档做的，所以网页端在读者没自己选过时补一次「标准」；读者选过之后一次都不再动手
-    ctx.effect(() => applyTranscriptViewDefault(services.configForms), "dsh-chat-ux: work details default")
+    // dsh 自己按客户端给「工作步骤展示」的默认值；插件在每次自身版本更新后切一次简洁，
+    // 同一版本内读者改过之后不再动手。没选过且不是更新时仍补一次「标准」。
+    ctx.effect(() => applyTranscriptViewDefault(services.configForms, CHAT_UX_VERSION), "dsh-chat-ux: work details default")
 
     // 思考行、过程组与程序行归同一个开关：dsh 把每一行思考行都发成收起的，也没有为它暴露任何设置；
     // 简洁与标准两档下，运行中的过程组体初始也是收起的；程序行初始同样是收起的。

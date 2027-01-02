@@ -9,6 +9,8 @@ export const COMPACT_BODY_ATTRIBUTE = "data-chat-ux-compact-body"
 export const COMPACT_HEAD_ATTRIBUTE = "data-chat-ux-compact-head"
 export const COMPACT_MOTION_ATTRIBUTE = "data-chat-ux-compact-motion"
 export const COMPACT_TIMER_ATTRIBUTE = "data-chat-ux-compact-timer"
+export const COMPACT_SCROLL_UP_ATTRIBUTE = "data-chat-ux-compact-scroll-up"
+export const COMPACT_SCROLL_DOWN_ATTRIBUTE = "data-chat-ux-compact-scroll-down"
 export const ONLY_THINKING_SELECTOR = '[data-chat-group-key]:has([data-chat-group-part="reasoning"]):not(:has([data-step-process-content] > [data-chat-flow-key]:not([data-chat-group-part="reasoning"])))'
 
 /**
@@ -33,7 +35,7 @@ export function formatCompactElapsed(elapsedMs: number, chinese: boolean): strin
 // 原生轮次耗时按钮在主文档，运行时和分段标题在投影层，两者共用思考行的字号。
 const HEADER_TYPE = `
   font-size: max(11px, calc(var(--dsh-content-font-size, 14px) - 2px));
-  color: var(--dsw-alias-label-primary, inherit);
+  color: var(--dsw-alias-label-tertiary, #80838b);
 `
 
 export const COMPACT_SHELL_CSS = `
@@ -62,6 +64,15 @@ html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [slot^="dsh-body-"] [da
   overflow: visible;
   scrollbar-gutter: auto;
   mask-image: none;
+}
+
+/* 简洁档只保留轮次层的组头；原生过程组不再叠加自己的组头，组体始终直接展开 */
+html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [slot^="dsh-body-"][data-step-process] > div:has(> button[data-process-activity]) {
+  display: none;
+}
+html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [slot^="dsh-body-"] [data-step-process-body][hidden] {
+  display: block !important;
+  content-visibility: visible !important;
 }
 
 html[data-chat-ux-compact] [data-chat-ux-compact-flow] > [data-chat-steering-batch="start"] {
@@ -128,7 +139,7 @@ section { display: contents; }
 [data-chat-ux-compact-timer] {
   flex: none;
   padding-left: 8px;
-  color: inherit;
+  color: var(--dsw-alias-label-tertiary, #80838b);
   font-family: var(--ds-font-family-code);
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -144,19 +155,21 @@ section { display: contents; }
   overflow-anchor: none;
 }
 [data-chat-ux-compact-body][hidden="until-found"] { height: 0; overflow: clip; }
-/* 阴影贴在滚动区上沿，不占内容高度；空段自然裁掉，折叠时不留痕。 */
-[data-chat-ux-compact-body]:not([hidden])::before {
-  content: "";
-  display: block;
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  height: 0;
-  pointer-events: none;
-  box-shadow: 0 0 8px 1px rgb(0 0 0 / 22%);
+/* 沿用宿主过程组的滚动边缘淡出，只在内容还能往对应方向滚动时出现。 */
+[data-chat-ux-compact-body][${COMPACT_SCROLL_UP_ATTRIBUTE}] {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 100%);
 }
-:host-context(body[data-ds-dark-theme]) [data-chat-ux-compact-body]:not([hidden])::before {
-  box-shadow: 0 0 8px 1px rgb(0 0 0 / 48%);
+[data-chat-ux-compact-body][${COMPACT_SCROLL_DOWN_ATTRIBUTE}] {
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%);
+}
+[data-chat-ux-compact-body][${COMPACT_SCROLL_UP_ATTRIBUTE}][${COMPACT_SCROLL_DOWN_ATTRIBUTE}] {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
 }
 [data-chat-ux-compact-body] > div { display: flex; flex-direction: column; min-width: 0; }
 slot::slotted([slot^="dsh-body-"]) { flex: none; min-width: 0; }

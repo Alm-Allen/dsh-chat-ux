@@ -15,14 +15,16 @@ const steering = row("steering", "steer")
 const info = {startTime: 500, answerKey: "answer"}
 
 function sections(rows, read = () => info) {
-    return planTurnSections(rows, read).map(({control, start, end, live, info}) => ({
+    return planTurnSections(rows, read).map(({control, start, end, live, info, answerOutside, openSegment}) => ({
         control, live, startTime: info.startTime, items: rows.slice(start, end).map(item => item.nodeKey),
+        ...(answerOutside ? {answerOutside: true} : {}),
+        ...(openSegment ? {openSegment: true} : {}),
     }))
 }
 
 test("运行正文与多组工具只占一个滚动段，排队回显和待接收消息留在组外", () => {
     const rows = [row("user"), running, tools, progress, row("group", "next"), answer]
-    const expected = [{control: 1, live: true, startTime: 500, items: ["tools", "progress", "next", "answer"]}]
+    const expected = [{control: 1, live: true, startTime: 500, items: ["tools", "progress", "next"], answerOutside: true}]
     assert.deepEqual(sections(rows), expected)
     assert.deepEqual(sections([...rows, row("admitting", "echo", ""), row("running"), row("pending", "p", "")]), expected)
     assert.deepEqual(sections([running]), [{control: 0, live: true, startTime: 500, items: []}])
@@ -30,13 +32,33 @@ test("运行正文与多组工具只占一个滚动段，排队回显和待接�
 
 test("真实插话保留在外面，旧段可回看，同批多条只开一个新段且沿用时钟", () => {
     const before = [row("user"), running, tools, progress, steering, row("steering", "more")]
-    const old = {control: 1, live: false, startTime: 500, items: ["tools", "progress"]}
+    const old = {control: 1, live: false, startTime: 500, items: ["tools", "progress"], openSegment: true}
     const next = {control: 1, live: true, startTime: 500, items: []}
     assert.deepEqual(sections(before), [old, next])
-    assert.deepEqual(sections([...before, row("group", "work"), answer]), [old, {...next, items: ["work", "answer"]}])
+    assert.deepEqual(sections([...before, row("group", "work"), answer]), [
+        {control: 1, live: false, startTime: 500, items: ["tools", "progress"]},
+        {...next, items: ["work"], answerOutside: true},
+    ])
     const closed = [...before, row("group", "work"), answer, row("turn-tail")]
     closed[1] = control
-    assert.deepEqual(sections(closed), [old, {...next, live: false, items: ["work"]}])
+    assert.deepEqual(sections(closed), [
+        {control: 1, live: false, startTime: 500, items: ["tools", "progress"]},
+        {...next, live: false, items: ["work"]},
+    ])
+})
+
+test("流式最终正文提前移出，阶段回复后面还有工具时仍留在过程段", () => {
+    const streaming = () => ({startTime: 500})
+    const phaseAnswer = row("assistant-step", "answer")
+    assert.deepEqual(sections([running, tools, phaseAnswer], streaming), [
+        {control: 0, live: true, startTime: 500, items: ["tools"], answerOutside: true},
+    ])
+    assert.deepEqual(sections([running, phaseAnswer], streaming), [])
+    assert.deepEqual(sections([running, phaseAnswer, row("group", "tools")], streaming), [
+        {control: 0, live: true, startTime: 500, items: ["answer", "tools"]},
+    ])
+    const hiddenOnly = {...tools, onlyThinking: true}
+    assert.deepEqual(sections([running, hiddenOnly, phaseAnswer], streaming), [])
 })
 
 test("最终正文和轮尾不进历史过程；手动答复断段，不产生空历史段", () => {
