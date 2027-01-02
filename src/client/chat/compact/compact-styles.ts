@@ -129,7 +129,6 @@ section { display: contents; }
   transform: rotate(-45deg);
 }
 [data-chat-ux-compact-head][aria-expanded="true"]::after { transform: rotate(45deg); }
-[data-chat-ux-compact-head][data-live]:not(:hover):not(:focus-visible)::after { display: none; }
 [data-chat-ux-compact-motion] {
   display: flex;
   align-items: center;

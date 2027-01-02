@@ -22,7 +22,7 @@ export interface TurnSection {
     end: number
     live: boolean
     info: TurnInfo
-    answerOutside?: true
+    activityKey?: string
     openSegment?: true
 }
 
@@ -50,37 +50,26 @@ export function planTurnSections(
         }
         const info = readInfo(control, replies, index)
         const answer = info.answerKey === undefined ? replies.at(-1) : info.answerKey
-        let finalAnswerStarted = false
-        if (control.empty && answer) {
-            const lastStart = starts.at(-1) ?? index + 1
-            for (let i = end - 1; i >= lastStart; i--) {
-                if (rows[i]?.nodeKey !== answer || rows[i]?.kind !== "assistant-step") continue
-                finalAnswerStarted = !rows.slice(i + 1, end).some(row => !row.onlyThinking)
-                break
-            }
-        }
         for (const [part, start] of starts.entries()) {
             const last = part === starts.length - 1
             const live = control.empty && last
-            const openSegment = control.empty && !last && !finalAnswerStarted
+            const openSegment = control.empty && !last
             let limit = last ? end : (starts[part + 1] ?? end) - 1
-            let answerOutside = false
+            // 正文之后的新思考组本身不可见，但仍然负责更新组头。
+            const group = rows[limit - 1]?.groupKey
             if (last && answer) {
                 for (let i = limit - 1; i >= start; i--) {
                     if (rows[i]?.nodeKey !== answer || rows[i]?.kind !== "assistant-step") continue
-                    // 运行中的阶段正文后面还能接着工具行；只有它确实是最后一段可见内容时，
-                    // 才当作最终正文提前移出。随后工具行到来会触发重排，把它收回过程段。
+                    // 末段正文先在外面流式展示，不据此判定轮次结束。后续工具出现时再并入同一过程区。
                     if (live && rows.slice(i + 1, limit).some(row => !row.onlyThinking)) break
                     limit = i
-                    answerOutside = live
                     break
                 }
             }
-            const hasVisibleProcess = rows.slice(start, limit).some(row => !row.onlyThinking)
-            if ((!live || answerOutside) && !hasVisibleProcess) continue
+            if (!live && !rows.slice(start, limit).some(row => !row.onlyThinking)) continue
             sections.push({
                 control: index, start, end: limit, live, info,
-                ...(answerOutside ? {answerOutside: true} : {}),
+                ...(live ? {activityKey: group || rows[limit - 1]?.groupKey || ""} : {}),
                 ...(openSegment ? {openSegment: true} : {}),
             })
         }

@@ -4,8 +4,8 @@ export interface FollowPosition {
 }
 
 /** 临界阻尼的解析解。换行只改变目标，保留上帧的位置和速度（px/ms） */
-export function followStep(position: FollowPosition, target: number, elapsed: number): FollowPosition {
-    const distance = Math.min(target - position.top, MAX_TRAIL_PX)
+export function followStep(position: FollowPosition, target: number, elapsed: number, maxTrail = MAX_TRAIL_PX): FollowPosition {
+    const distance = Math.min(target - position.top, maxTrail)
     if (distance <= SNAP_PX) return {top: target, velocity: 0}
 
     const time = Math.min(64, Math.max(0, elapsed))

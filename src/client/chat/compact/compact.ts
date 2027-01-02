@@ -2,8 +2,11 @@
 import {diffTotals} from "@deepseek-ai/dsh-client-ui-primitives"
 import type {ConfigForm, LocaleLike} from "../../settings/settings-scope"
 import type {NativeSlots} from "../native-entry"
-import {readTurnInfo, watchActivity} from "./activity"
+import {motion as scheduler} from "../motion/scheduler"
+import {activityLabel, readTurnInfo, watchActivity, type ActivityFrame} from "./activity"
+import {createActivityPlayback} from "./activity-playback"
 import {COMPACT_MOTION_CSS, mountCompactMotion} from "./motion"
+import {COMPACT_COUNT_CSS} from "./motion-styles"
 import {planTurnSections, type TurnInfo, type TurnRow} from "./turn-plan"
 import {createWhalePlayback} from "./whale-playback"
 import {
@@ -164,7 +167,7 @@ function projectFlow(
         return undefined
     }
     const style = document.createElement("style")
-    style.textContent = COMPACT_SECTION_CSS + COMPACT_MOTION_CSS
+    style.textContent = COMPACT_SECTION_CSS + COMPACT_MOTION_CSS + COMPACT_COUNT_CSS
     // 默认槽不带名字。退出简洁档后只留它原序透传全部原生行，包括将来追加的消息。
     const original = document.createElement("slot")
     original.setAttribute("data-chat-ux-default", "")
@@ -249,7 +252,7 @@ function projectFlow(
             }
             section.update(
                 liveNow, native, part.info.interrupted === true,
-                part.answerOutside === true, first, part.openSegment === true,
+                first, part.openSegment === true,
             )
             if (!liveNow) continue
             running = true
@@ -258,7 +261,7 @@ function projectFlow(
                 live?.dispose()
                 live = mountLiveHeader(section, clock.start, options, sessionId, chinese, playback)
             }
-            live.group(rows[part.end - 1]?.groupKey ?? "")
+            live.group(part.activityKey ?? "")
         }
         for (; cursor < elements.length; cursor++) {
             const row = elements[cursor]
@@ -330,7 +333,6 @@ function createSection(id: number, chinese: boolean) {
     body.addEventListener("scroll", syncScrollEdges)
     let mode: "live" | "native" | "closed" | "open" | undefined
     let nativeButton: HTMLButtonElement | null = null
-    let answerCollapsed = false
     const setOpen = (open: boolean): void => {
         if (button.getAttribute("aria-expanded") === String(open) && body.hasAttribute("hidden") !== open) return
         if (open) body.removeAttribute("hidden")
@@ -344,13 +346,11 @@ function createSection(id: number, chinese: boolean) {
         setOpen(true)
     })
     return {element, title, button, body, content, slot, after,
-        // answerOutside 为真时最终正文已经移出收纳区，组体先收起，运行中的组头仍保留；
-        // openSegment 是轮次运行中被追加消息断出的前一段，正文出现前保持展开且不显示组头
+        // 正文投到 after 插槽不影响开合。只有本轮结束才将展示权交还原生标题。
         update(
             active: boolean,
             native: HTMLButtonElement | null,
             interrupted: boolean,
-            answerOutside = false,
             nativeOwned = true,
             openSegment = false,
         ) {
@@ -360,21 +360,17 @@ function createSection(id: number, chinese: boolean) {
             if (next === "native") setOpen(nativeButton?.getAttribute("aria-expanded") === "true")
             const hideTitle = nativeOwned && native !== null && !nativeButton
             const desiredTitleHidden = next === "open" || hideTitle
-            const answerChanged = answerCollapsed !== answerOutside
-            if (mode === next && title.hidden === desiredTitleHidden && !answerChanged) return
+            if (mode === next && title.hidden === desiredTitleHidden) return
             const changed = mode !== next
             mode = next
-            answerCollapsed = answerOutside
             title.hidden = desiredTitleHidden
             button.hidden = mode === "native" || mode === "open"
-            button.toggleAttribute("data-live", active)
             if (mode === "native") return
             if (mode === "open") {
                 if (changed) setOpen(true)
                 return
             }
-            if (changed) setOpen((active || interrupted) && !answerOutside)
-            else if (answerChanged) setOpen(!answerOutside && active)
+            if (changed) setOpen(active || interrupted)
             if (!active) button.textContent = native?.textContent?.trim() || (chinese ? "工作过程" : "Work details")
         },
         dispose() {
@@ -407,7 +403,41 @@ function mountLiveHeader(
     const timerId = window.setInterval(updateTime, 1000)
     let groupKey: string | undefined
     let stopActivity: (() => void) | undefined
-    const idle = chinese ? "正在处理" : "Working"
+    const player = createActivityPlayback(chinese)
+    const scope = scheduler.createScope("compact-activity", "decoration")
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)")
+    let wake = 0
+    let resume = false
+    const request = (): void => {
+        if (wake) window.clearTimeout(wake)
+        wake = 0
+        if (!document.hidden) scope.schedule(paint)
+    }
+    const paint = (): void => {
+        if (document.hidden) return
+        const {frame, interval, wait} = player.next(performance.now(), resume || reduced.matches)
+        resume = false
+        if (frame) {
+            const added = frame.added === undefined ? "" : ` +${frame.added}`
+            const removed = frame.removed === undefined ? "" : ` -${frame.removed}`
+            button.setAttribute("aria-label", activityLabel(frame, true) + added + removed)
+            motion.update(frame, interval)
+        }
+        if (wait === undefined) return
+        if (wait > 20) wake = window.setTimeout(request, wait - 12)
+        else request()
+    }
+    const receive = (frame: ActivityFrame, batch: ActivityFrame[]): void => {
+        // 恢复可见时 next 会丢弃旧队列；这里也要识别同批已结束的工具。
+        player.push(frame, batch, performance.now())
+        request()
+    }
+    const onVisibility = (): void => {
+        resume = true
+        request()
+    }
+    document.addEventListener("visibilitychange", onVisibility)
+    reduced.addEventListener("change", request)
 
     // 仅跟随这一个运行段。拖动滚动条、滚轮回看时让位，读者回到底部后再跟随。
     let following = true
@@ -432,24 +462,22 @@ function mountLiveHeader(
     return {section,
         group(key: string) {
             if (groupKey === key) return
+            const newGroup = groupKey !== undefined
             groupKey = key
             stopActivity?.()
             stopActivity = undefined
-            const clear = (): void => {
-                button.setAttribute("aria-label", idle)
-                motion.update({kind: "idle", text: "", lineKey: "idle", onlyThinking: false})
+            if (!key) {
+                receive({kind: "idle", text: "", lineKey: "idle", onlyThinking: false}, [])
+                return
             }
-            if (!key) return clear()
-            stopActivity = watchActivity(options.slots, sessionId, key, chinese, options.liveDiff, frame => {
-                if (frame.kind === "closed") return clear()
-                const added = frame.added === undefined ? "" : ` +${frame.added}`
-                const removed = frame.removed === undefined ? "" : ` -${frame.removed}`
-                button.setAttribute("aria-label", (frame.text || idle) + added + removed)
-                motion.update(frame)
-            }, diffTotals)
+            stopActivity = watchActivity(options.slots, sessionId, key, chinese, options.liveDiff, receive, diffTotals, newGroup)
         },
         dispose() {
             stopActivity?.()
+            document.removeEventListener("visibilitychange", onVisibility)
+            reduced.removeEventListener("change", request)
+            if (wake) window.clearTimeout(wake)
+            scope.dispose()
             size.disconnect()
             body.removeEventListener("scroll", onScroll)
             body.removeEventListener("wheel", onWheel)

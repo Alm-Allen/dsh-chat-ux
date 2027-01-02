@@ -150,8 +150,16 @@ const CORNER_STALL_GAP = 0.15
  */
 const ALIGN_TOLERANCE_MS = 24
 
-/** 采样段数。弹簧与形变都是连续曲线，拿折线去逼近——段数够密就看不出折点，每段五毫秒。 */
+/** 整段均匀采样。默认弹簧只算一次，开发时覆盖曲线参数才需要临时重算。 */
 const SAMPLES = 60
+const DEFAULT_PATH = samplePath()
+
+function samplePath() {
+    return Array.from({length: SAMPLES + 1}, (_, step) => {
+        const u = step / SAMPLES
+        return {u, m: morphProgress(u), rise: riseProgress(u)}
+    })
+}
 
 /** 工具栏在形变进度走到这里时收完、淡完（五十五毫秒上下）。比形状早：多出来的东西先走，剩下的才是气泡。 */
 const CHROME_GONE_AT = 0.8
@@ -235,22 +243,7 @@ export interface Morph {
     readonly compact: (u: number) => void
     /** 位移那条动画此刻的进度（0 到 1）；位移与形状同轴，拿它判「整段走完了没有」。 */
     readonly progress: () => number
-    /**
-     * 起跑：放开停在起手格的那批动画。由 `send-flight` 把落点补好之后调一次。
-     *
-     * **不钉 `startTime`**，让动画 pending 到下一次渲染更新。这一条是整段飞行的关键：提交那一帧本身
-     * 就要画一百多毫秒（实测 128 ms 与 115 ms），把起跑时刻钉在「这一帧」的话，屏幕第一次出现替身时
-     * 动画已经走了同样长的一段——读者从来看不到起手格，第一眼就在半路，画面直接跳到后半段。
-     * pending 把起点落在「起手格已经画到屏幕上」之后的那一帧，那一帧花了多久都不影响。
-     */
-    readonly play: () => void
-    /**
-     * 起播后的第一帧核对一次时间轴（幂等，每帧调也行）。
-     *
-     * 正常的 pending 只会让起跑**晚**一点；只有起跑时刻被错定在过去，动画的时间才会一下子超过「`play()`
-     * 到现在」那段墙钟。那一格还没画出来（rAF 在绘制之前），把全部动画一起往后挪掉多出来的这一截，
-     * 第一眼就还是起手格。
-     */
+    /** 首个运动帧核对所有动画和墙钟的偏差，避免起点被定在提交长帧之前。 */
     readonly alignStart: () => void
     /**
      * 位移那条动画跑完（被取消时同样结算，永远不拒绝）。
@@ -657,17 +650,16 @@ export function startMorph(frame: GhostFrame, bubble: HTMLElement, end: DOMRect)
     // 发下一条消息就是新的，不必刷新页面。
     tuning = readTuning()
 
-    // 整段时间线：每个采样点上的形变进度与横向进度，以及由它们推出来的外框、内边距、行高、可排字的宽度。
+    const path = tuning === DEFAULT_TUNING ? DEFAULT_PATH : samplePath()
     const samples: Sample[] = []
-    for (let step = 0; step <= SAMPLES; step += 1) {
-        const u = step / SAMPLES
-        const m = morphProgress(u)
+    for (const {u, m, rise} of path) {
         const width = W0 + (W1 - W0) * m
         const left = from.left + (to.left - from.left) * m
         const right = from.right + (to.right - from.right) * m
         samples.push({
             u,
             m,
+            rise,
             width,
             // 位移把外框推到上限之外时，多出来的那一段不画。位移与形变走同一个 `m`（见 `travel`），
             // 所以曲线本身已经把右边缘钉在 `[origin.right, end.right]` 里，这一项只是保险。
@@ -736,11 +728,10 @@ export function startMorph(frame: GhostFrame, bubble: HTMLElement, end: DOMRect)
     // 位移交给**合成器**：一整段 `transform` 关键帧。它与形状走同一条时间轴（同一个 `FLIGHT_MS`、同一批
     // `offset`），所以「一起走、一起停」是时间轴的保证，不是时序上的巧合。左边从卡片的左边走到气泡的
     // 左边，右边由宽度决定，两条边都单调。
-    // 纵向就是弹簧本身，**不补任何下限**：过冲幅度 = 行程 × 1.52%，只由 `RISE_DAMPING` 决定
-    // 窄气泡、短行程弹得少，长行程弹得多；补下限会让每次飞行都弹同样一段。
+    // 纵向过冲按行程等比缩放，短距离不补最小弹跳。
     const travel = run(mover, samples.map(sample => ({
         offset: sample.u,
-        transform: 'translate(' + dx * sample.m + 'px, ' + dy * riseProgress(sample.u) + 'px)',
+        transform: 'translate(' + dx * sample.m + 'px, ' + dy * sample.rise + 'px)',
     })))
     // 形状：壳缩到这一刻真正画得出来的那一段。原来这里是 `clip-path: inset(...)`，它**上不了合成器**
     // ——读者在慢机器上抓到过「位移在合成器上继续走、裁剪冻在主线程」，一整张卡片被平移出消息列。
@@ -766,23 +757,6 @@ export function startMorph(frame: GhostFrame, bubble: HTMLElement, end: DOMRect)
     const corners = run(shell, between(0, tuning.morphEnd, sample => ({
         borderRadius: cornerRadius(sample.radius, sample.visible / boxWidth, sample.height / boxHeight),
     })))
-
-    /**
-     * 这一刻的进度（0 到 1），取自**位移那条动画**自己的 `currentTime`。
-     *
-     * 位移与形状现在由同一条时间轴驱动，本来就不会互相领先；读动画自己的时间而不是墙上时钟，为的是起手
-     * 那一两帧：WAAPI 动画那时还是 pending（`startTime` 没定），按 offset 0 画——也就是**整张输入卡片**，
-     * 而墙上时钟已经走了十几毫秒。实测抓到的屏幕帧：替身左边缘还是 317（卡片左边），右边缘已经从 1030
-     * 拉到视口最右 1073。读动画自己的时间，两边就永远落在同一格上：动画 pending 时它读 0，替身也停在
-     * 起手那一格。
-     */
-    const progress = (): number => {
-        const raw = travel.currentTime
-        if (typeof raw !== 'number') return 0
-        const u = raw / FLIGHT_MS
-        if (!(u > 0)) return 0
-        return u > 1 ? 1 : u
-    }
 
     /** 壳归一了没有（见 `compact`）。 */
     let normalized = false
@@ -882,43 +856,7 @@ export function startMorph(frame: GhostFrame, bubble: HTMLElement, end: DOMRect)
         })))
         run(layer, stepOpacity(window.from, window.until))
     }
-    // 预热：全部动画先停在起手那一格（见 `Morph.play`）。替身刚插进文档，第一次 raster 要跨一两个
-    // 合成器帧；这期间合成器上的时间轴照走、屏幕上却还没有它的像素，等 `send-flight` 的预热帧走完
-    // 再起跑，第一眼才落在起手格上。
-    for (const animation of animations) {
-        animation.pause()
-        animation.currentTime = 0
-    }
-    /** 起跑了没有（见 `Morph.play`）。 */
-    let started = false
-    /** 起跑那一刻的墙钟；没起跑时为 null。起首对齐拿它当尺子（见 `alignStart`）。 */
-    let playedAt: number | null = null
-    /** 首帧对齐做过没有（见 `Morph.alignStart`）。 */
-    let aligned = false
-    /** 见 `Morph.play`。 */
-    const play = (): void => {
-        if (started) return
-        started = true
-        playedAt = performance.now()
-        // 只 play，不写 startTime：让浏览器在**下一次渲染更新**时自己定起点。见 `Morph.play` 的文档
-        // ——把起点钉在这一帧，这一帧画了多久，屏幕第一次看见替身时动画就已经走了多久。
-        for (const animation of animations) animation.play()
-    }
-    /** 见 `Morph.alignStart`。 */
-    const alignStart = (): void => {
-        if (aligned) return
-        const raw = travel.currentTime
-        if (typeof raw !== 'number' || raw <= 0) return
-        aligned = true
-        if (playedAt === null) return
-        const ahead = raw - (performance.now() - playedAt)
-        if (ahead <= ALIGN_TOLERANCE_MS) return
-        for (const animation of animations) {
-            const start = animation.startTime
-            if (typeof start === 'number') animation.startTime = start + ahead
-        }
-    }
-    return {wrapper, compact, progress, play, alignStart, animations, finished: settled(travel)}
+    return runningMorph(wrapper, travel, animations, compact)
 }
 
 /**
@@ -992,9 +930,8 @@ interface SlabFrame {
 /**
  * 色块替身的起飞：位置、形状、圆角、颜色与字层共用一条时间轴。
  *
- * **字是起飞这一刻现排的**（见 `slabWindows`）：沿途每个宽度排一遍，折行/行高一样的归成一段，每段一层，
- * 宽度写死。动画期间只动 `transform` 与 `opacity`，主线程一格都不碰；换行是"提前算好"的，不是
- * "让浏览器逐帧重排"。
+ * 单行短消息复用回显已经排好的正文；需要沿途换行的消息才探测不同宽度，按折行和行高分层。
+ * 字层在起飞前排好，途中只动 transform 和 opacity。
  */
 function startSlab(frame: SlabFrame, bubble: HTMLElement, end: DOMRect): Morph | null {
     if (end.width === 0 || end.height === 0) return null
@@ -1015,24 +952,18 @@ function startSlab(frame: SlabFrame, bubble: HTMLElement, end: DOMRect): Morph |
         right: pixel(style.borderRightWidth) + pixel(style.paddingRight),
         lineHeight: pixel(style.lineHeight),
     }
+    const bottomPadding = pixel(style.paddingBottom) + pixel(style.borderBottomWidth)
+    const color = style.backgroundColor
     tuning = readTuning()
-    // 起飞这一刻才显形：气泡从输入框里长出来，就是从这一帧开始的（理由见 `SLAB_HOLD_OPACITY`）。
-    mover.style.opacity = '1'
-    // 气泡色原样交出去，**不合成到实色底上**：`tint` 本来就不透明地盖在 `mover` 上，透出来的还是同一块底。
-    // 深色的气泡色常常是半透明的提亮（`rgb(255 255 255 / 0.06)` 这一类），拿一块浅底去合成会把它整块提亮，
-    // 落定接上真气泡时再跳一下。
-    tint.style.background = style.backgroundColor
-
-    // 每一格：外框、位移、圆角，外加**字的站位与可排字宽度**。字那几项与克隆那条同源（`Sample`）。
-    const samples: Sample[] = Array.from({length: SAMPLES + 1}, (_, step) => {
-        const u = step / SAMPLES
-        const m = morphProgress(u)
+    const path = tuning === DEFAULT_TUNING ? DEFAULT_PATH : samplePath()
+    const samples: Sample[] = path.map(({u, m, rise}) => {
         const width = W0 + (W1 - W0) * m
         const left = from.left + (to.left - from.left) * m
         const right = from.right + (to.right - from.right) * m
         return {
             u,
             m,
+            rise,
             width,
             visible: width,
             height: H0 + (H1 - H0) * m,
@@ -1043,11 +974,15 @@ function startSlab(frame: SlabFrame, bubble: HTMLElement, end: DOMRect): Morph |
             lineHeight: from.lineHeight + (to.lineHeight - from.lineHeight) * m,
         }
     })
-    // 字：沿途每个宽度排一遍，折行一样、行高一档的归段。行数变多时字会把外框撑高，`slabWindows` 顺手
-    // 把 `sample.height` 改掉——否则多行的正文会顶出气泡的底边。
-    const bottomPadding = pixel(style.paddingBottom) + pixel(style.borderBottomWidth)
-    // `draft` 传 false：色块这条没有草稿克隆，第一段就是气泡自己的写法，不必在 `DRAFT_HANDOFF_AT` 拆一次。
-    const windows = textWindows(bubble, style, samples, to.lineHeight, bottomPadding, false)
+    // 终点已排成一行且沿途只会更宽，直接使用宿主的排版，不挂离屏探针。
+    // 多行或反向变宽仍逐段计算折行，并按文字高度撑开外框。
+    const contentHeight = H1 - to.top - bottomPadding
+    const contentWidth = W1 - to.left - to.right
+    const singleLine = to.lineHeight > 0 && contentHeight > 0 && contentHeight <= to.lineHeight + 1
+        && contentWidth > 0 && W0 - from.left - from.right >= contentWidth
+    const windows = singleLine
+        ? [{from: 0, until: 1, width: contentWidth, lineHeight: to.lineHeight}]
+        : textWindows(bubble, style, samples, to.lineHeight, bottomPadding, false)
     // 圆度与克隆那一版同一套：从卡片自己的走到气泡自己的，按进度的平方根插值。
     const shortStart = Math.min(W0, H0)
     const shortEnd = Math.min(W1, H1)
@@ -1059,6 +994,10 @@ function startSlab(frame: SlabFrame, bubble: HTMLElement, end: DOMRect): Morph |
         sample.radius = (short / 2) * share
     }
 
+    // 先读完排字样式再改已挂载的替身。半透明气泡色仍叠在起手底色上。
+    const layers = windows.map(window => ({window, plate: slabPlate(bubble, style, window, W0, H0)}))
+    mover.style.opacity = '1'
+    tint.style.background = color
     const timing: KeyframeAnimationOptions = {duration: FLIGHT_MS, easing: 'linear', fill: 'forwards'}
     const animations: Animation[] = []
     /**
@@ -1074,34 +1013,45 @@ function startSlab(frame: SlabFrame, bubble: HTMLElement, end: DOMRect): Morph |
     // 形状走 scale 而不是 width/height——后者是布局属性，逐帧改它等于逐帧重排整棵子树。
     const travel = run(mover, samples.map(sample => ({
         offset: sample.u,
-        transform: 'translate(' + dx * sample.m + 'px, ' + dy * riseProgress(sample.u) + 'px) scale('
+        transform: 'translate(' + dx * sample.m + 'px, ' + dy * sample.rise + 'px) scale('
             + (sample.width / W0) + ', ' + (sample.height / H0) + ')',
     })))
-    run(mover, samples.map(sample => ({
-        offset: sample.u,
+    // 形变收尾以后只剩上升。其余轨道保留最后一格，不重复构建静止的关键帧。
+    const shapeEnd = samples.find(sample => sample.m === 1)?.u ?? 1
+    run(mover, betweenFrames(samples, 0, shapeEnd, sample => ({
         borderRadius: cornerRadius(sample.radius, sample.width / W0, sample.height / H0),
     })))
-    run(tint, samples.map(sample => ({
-        offset: sample.u,
+    run(tint, betweenFrames(samples, 0, shapeEnd, sample => ({
         opacity: String(Math.min(1, sample.m * 1.6)),
     })))
-    // 字层：每层只在自己的窗口里亮，窗口外完全透明。一层字是两个元素——`plate` 抵消 mover 的缩放、
-    // `layer` 在自己窗口的宽度上排好只做平移（见 `slabLayer`）。
-    for (const window of windows) {
-        const plate = slabPlate(bubble, style, window, W0, H0)
-        // 挂在 tint 之后：字的上面没有别的东西了。
+    for (const {window, plate} of layers) {
         mover.appendChild(plate)
         const layer = plate.firstElementChild as HTMLElement
-        run(plate, betweenFrames(samples, window.from, window.until, sample => ({
+        const until = Math.min(window.until, shapeEnd)
+        run(plate, betweenFrames(samples, window.from, until, sample => ({
             transform: 'scale(' + W0 / Math.max(sample.width, MIN_REVERSE_DIVISOR) + ', '
                 + H0 / Math.max(sample.height, MIN_REVERSE_DIVISOR) + ')',
         })))
-        run(layer, betweenFrames(samples, window.from, window.until, sample => ({
+        run(layer, betweenFrames(samples, window.from, until, sample => ({
             transform: slabShift(sample, window),
         })))
-        run(plate.firstElementChild as HTMLElement, stepOpacity(window.from, window.until))
+        if (layers.length > 1) run(layer, stepOpacity(window.from, window.until))
     }
+    return runningMorph(wrapper, travel, animations)
+}
 
+/**
+ * animate() 本身就会在下一次渲染更新时同步起跑。不先暂停再等帧，也不把 startTime 钉到提交长帧开头。
+ * 位移和形变的进度只认浏览器的时间轴：pending 期间仍是起手格。
+ */
+function runningMorph(
+    wrapper: HTMLElement,
+    travel: Animation,
+    animations: Animation[],
+    compact: Morph["compact"] = () => {},
+): Morph {
+    const playedAt = performance.now()
+    let aligned = false
     const progress = (): number => {
         const raw = travel.currentTime
         if (typeof raw !== 'number') return 0
@@ -1109,25 +1059,11 @@ function startSlab(frame: SlabFrame, bubble: HTMLElement, end: DOMRect): Morph |
         if (!(u > 0)) return 0
         return u > 1 ? 1 : u
     }
-    for (const animation of animations) {
-        animation.pause()
-        animation.currentTime = 0
-    }
-    let started = false
-    let playedAt: number | null = null
-    let aligned = false
-    const play = (): void => {
-        if (started) return
-        started = true
-        playedAt = performance.now()
-        for (const animation of animations) animation.play()
-    }
     const alignStart = (): void => {
         if (aligned) return
         const raw = travel.currentTime
         if (typeof raw !== 'number' || raw <= 0) return
         aligned = true
-        if (playedAt === null) return
         const ahead = raw - (performance.now() - playedAt)
         if (ahead <= ALIGN_TOLERANCE_MS) return
         for (const animation of animations) {
@@ -1135,10 +1071,7 @@ function startSlab(frame: SlabFrame, bubble: HTMLElement, end: DOMRect): Morph |
             if (typeof start === 'number') animation.startTime = start + ahead
         }
     }
-    return {
-        wrapper, compact: () => {
-        }, progress, play, alignStart, animations, finished: settled(travel)
-    }
+    return {wrapper, compact, progress, alignStart, animations, finished: settled(travel)}
 }
 
 /** 替身最外层上的标记。它只是个排查用的把手，样式一条都不挂在它上面。 */
@@ -1177,6 +1110,8 @@ interface Sample {
     readonly u: number
     /** 进度，0 到 1。位移、外框、内容区、行高全都由它推出来（见 `ACROSS_OMEGA`）。 */
     readonly m: number
+    /** 纵向弹簧进度，与横移按同一个时刻采样。 */
+    readonly rise: number
     /** 壳的外框。高度可能被字撑高（见 `textWindows`），所以不是只读的。 */
     readonly width: number
     /** 这一刻真正画得出来的宽度：外框被位移推出右边缘上限时，从右边裁掉多出来的那一段。 */
@@ -1440,7 +1375,7 @@ function scrub(root: Element): void {
  * 形变进度：一条临界阻尼的弹簧，压进前 `tuning.morphEnd` 段。弹簧在窗口末端还差一点点没到，整条按
  * 末端的值归一，终点严丝合缝、中间也不跳。
  */
-function morphProgress(u: number): number {
+export function morphProgress(u: number): number {
     if (u >= tuning.morphEnd) return 1
     return springProgress(u / tuning.morphEnd, 1, tuning.acrossOmega) / springProgress(1, 1, tuning.acrossOmega)
 }
@@ -1448,7 +1383,7 @@ function morphProgress(u: number): number {
 /**
  * 纵向上升的进度：还是那条弹簧，只是起步先让给横向（见 `RISE_DELAY`）。
  */
-function riseProgress(u: number): number {
+export function riseProgress(u: number): number {
     const shifted = (u - tuning.riseDelay) / (1 - tuning.riseDelay)
     if (!(shifted > 0)) return 0
     return springProgress(shifted, tuning.riseDamping, tuning.riseOmega)

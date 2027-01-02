@@ -862,6 +862,11 @@ function createMotionScheduler() {
     let previousFrameTime = null;
     let slowFrameCount = 0;
     let recoverAtTime = 0;
+    let deferUntil = 0;
+    // 只延后装饰帧，保留队列去重和卸载取消；没有任务时不为倒计时单独排帧。
+    const deferDecorations = (duration) => {
+        deferUntil = Math.max(deferUntil, performance.now() + duration);
+    };
     const flushFrame = (time) => {
         frameHandle = null;
         const gap = previousFrameTime === null ? 0 : time - previousFrameTime;
@@ -877,6 +882,8 @@ function createMotionScheduler() {
             overloaded: time < recoverAtTime,
         };
         for (const job of jobList) {
+            if (job.priority === "decoration" && time < deferUntil)
+                continue;
             if (!pendingJobSet.delete(job))
                 continue;
             job.jobByRunMap.delete(job.run);
@@ -890,6 +897,9 @@ function createMotionScheduler() {
         if (pendingJobSet.size === 0) {
             previousFrameTime = null;
             slowFrameCount = 0;
+        }
+        else if (frameHandle === null) {
+            frameHandle = requestAnimationFrame(flushFrame);
         }
     };
     function createScope(scopeName, priority) {
@@ -922,7 +932,7 @@ function createMotionScheduler() {
     }
     // CSS 动画只在新数字进场时读取压力状态，不为它们单独排帧
     const overloaded = () => performance.now() < recoverAtTime;
-    return { createScope, overloaded };
+    return { createScope, deferDecorations, overloaded };
 }
 // 连续多少个慢帧开始降级，以及降级后保持多久
 const SLOW_FRAME_MS = 32;
@@ -2964,6 +2974,7 @@ exports.argumentPath = argumentPath;
 exports.intendedHunks = intendedHunks;
 exports.streamedHunks = streamedHunks;
 exports.streamedTotals = streamedTotals;
+exports.streamedLineCount = streamedLineCount;
 // 解析原始参数 JSON：流式中途截断或不是对象时给 null
 function parseArgs(argsRaw) {
     let parsedJson;
@@ -4849,8 +4860,8 @@ exports.FOLLOW_PROBE_CSS = `
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.followStep = followStep;
 /** 临界阻尼的解析解。换行只改变目标，保留上帧的位置和速度（px/ms） */
-function followStep(position, target, elapsed) {
-    const distance = Math.min(target - position.top, MAX_TRAIL_PX);
+function followStep(position, target, elapsed, maxTrail = MAX_TRAIL_PX) {
+    const distance = Math.min(target - position.top, maxTrail);
     if (distance <= SNAP_PX)
         return { top: target, velocity: 0 };
     const time = Math.min(64, Math.max(0, elapsed));
@@ -5005,7 +5016,6 @@ section { display: contents; }
   transform: rotate(-45deg);
 }
 [data-chat-ux-compact-head][aria-expanded="true"]::after { transform: rotate(45deg); }
-[data-chat-ux-compact-head][data-live]:not(:hover):not(:focus-visible)::after { display: none; }
 [data-chat-ux-compact-motion] {
   display: flex;
   align-items: center;
@@ -5801,8 +5811,8 @@ function installSendFlight(readEnabled) {
         activeFlight.hidden?.removeAttribute(exports.FLYING_ATTRIBUTE);
         row.setAttribute(exports.FLYING_ATTRIBUTE, '');
         activeFlight.hidden = row;
+        // 在绘制前藏好新行；落点统一由 tick 量，避免同一帧在这里再强制布局。
         activeFlight.bubble = findBubble(row);
-        followTarget(activeFlight);
     });
     /** 落定：先把真实行放出来，再扔掉替身。顺序反了会闪一下空白。 */
     const settle = () => {
@@ -5824,7 +5834,7 @@ function installSendFlight(readEnabled) {
     };
     /** 这一下飞不起来：把替身拆掉。输入卡片一直没藏过，不用还。 */
     const dropHold = (draft) => {
-        draft.frame.wrapper.remove();
+        draft.wrapper.remove();
     };
     /**
      * 撤回还挂着的替身。
@@ -5855,7 +5865,6 @@ function installSendFlight(readEnabled) {
         const activeFlight = flight;
         if (activeFlight === null)
             return;
-        // 起播后第一帧核对一次时间轴（见 `Morph.alignStart`）。
         activeFlight.morph.alignStart();
         const u = activeFlight.morph.progress();
         if (u >= 1) {
@@ -5864,8 +5873,9 @@ function installSendFlight(readEnabled) {
             activeFlight.morph.compact(1);
             return;
         }
+        if (u > 0)
+            followTarget(activeFlight, u);
         activeFlight.morph.compact(u);
-        followTarget(activeFlight);
         motionScope.schedule(tick, "update");
     };
     /** 起一段飞行：把落点、采样、字层与动画补上，然后起跑。 */
@@ -5880,14 +5890,14 @@ function installSendFlight(readEnabled) {
         }
         const box = bubble.getBoundingClientRect();
         // 起点是替身挂上那一刻卡片的位置：它已经在屏幕上停在那了，这里只判它还能不能飞到终点。
-        const startAt = draft.frame.origin;
+        const startAt = draft.origin;
         const onSameScreen = sameScreen(startAt.left, box.left, window.innerWidth)
             && sameScreen(startAt.top, box.top, window.innerHeight);
         if (!onSameScreen) {
             dropHold(draft);
             return;
         }
-        const morph = draft.frame.launch(bubble, box);
+        const morph = draft.launch(bubble, box);
         if (morph === null) {
             dropHold(draft);
             return;
@@ -5905,14 +5915,14 @@ function installSendFlight(readEnabled) {
         };
         rowWatcher.observe(document.body, { childList: true, subtree: true });
         rescue = window.setTimeout(settle, send_morph_1.FLIGHT_MS + RESCUE_MARGIN_MS);
+        // 收拢最快的前 80 毫秒只让装饰稍后绘制，消息和滚动照常处理。
+        scheduler_1.motion.deferDecorations(80);
         motionScope.schedule(tick, "update");
         // 落定交给位移那条动画自己。连发时 `flight` 已经换成新的一段，旧的那一轮比对不上、自然不落。
         morph.finished.then(() => {
             if (flight?.morph === morph)
                 settle();
         });
-        // 起跑：只放开动画，起点由浏览器在下一次渲染更新时定（见 `Morph.play`）。
-        morph.play();
     };
     /**
      * 等这一次提交的回显。
@@ -5965,11 +5975,9 @@ function installSendFlight(readEnabled) {
         // 上一段还挂着（连按两次回车，或者上一次没等到回显）：先收掉再挂新的。**要在量快照之前**：
         // 收掉的那一份正盖在卡片上，留着它量到的是叠了两层的样子。
         releaseHold();
-        const frame = mountDraft(input, card);
-        if (frame === null)
+        origin = mountDraft(input, card);
+        if (origin === null)
             return;
-        // 卡片不藏、也不动：替身挂着的时候几乎透明，读者看到的还是原来那张输入框。
-        origin = { frame };
         holdTimer = window.setTimeout(releaseHold, HOLD_MS);
         echoWatcher.observe(document.body, { childList: true, subtree: true });
     };
@@ -6018,12 +6026,9 @@ function installSendFlight(readEnabled) {
 /**
  * 把终点动了多少补到替身的最外层上。
  *
- * 这是每帧唯一的 JS：一次矩形读、至多一次样式写。飞行期间终点通常只动几十像素（提交后 dsh 自己会
- * 滚到底、回显会被正式行换掉），所以「整体补差」与「每帧按曲线重算位置」看起来是同一件事。
- *
- * 真实行的 rect 带着 `[data-chat-flow]` 的 `translateY`，但这一版不做落点让位，那一项恒为 0。
+ * 回显换成正式行时终点会跳动。按两轴各自的进度补偿，只移动终点，不带走输入卡片处的起点。
  */
-function followTarget(value) {
+function followTarget(value, progress) {
     const bubble = value.bubble;
     if (bubble === null)
         return;
@@ -6032,8 +6037,8 @@ function followTarget(value) {
     // 比把替身甩到左上角强——下一帧 observer 认到新行就接上了。
     if (box.width === 0)
         return;
-    const shiftX = box.left - value.targetAt.left;
-    const shiftY = box.top - value.targetAt.top;
+    const shiftX = (box.left - value.targetAt.left) * (0, send_morph_1.morphProgress)(progress);
+    const shiftY = (box.top - value.targetAt.top) * (0, send_morph_1.riseProgress)(progress);
     if (shiftX === value.shiftedX && shiftY === value.shiftedY)
         return;
     value.shiftedX = shiftX;
@@ -6162,6 +6167,8 @@ exports.snapshotSlab = snapshotSlab;
 exports.mountGhost = mountGhost;
 exports.startMorph = startMorph;
 exports.mountSlab = mountSlab;
+exports.morphProgress = morphProgress;
+exports.riseProgress = riseProgress;
 exports.timeAtRise = timeAtRise;
 exports.springProgress = springProgress;
 /**
@@ -6268,8 +6275,15 @@ const CORNER_STALL_GAP = 0.15;
  * 一帧是十六点七毫秒，正常起跑两边最多差一帧的零头；取 24（一帧半）留出抖动，又不至于把真错位漏掉。
  */
 const ALIGN_TOLERANCE_MS = 24;
-/** 采样段数。弹簧与形变都是连续曲线，拿折线去逼近——段数够密就看不出折点，每段五毫秒。 */
+/** 整段均匀采样。默认弹簧只算一次，开发时覆盖曲线参数才需要临时重算。 */
 const SAMPLES = 60;
+const DEFAULT_PATH = samplePath();
+function samplePath() {
+    return Array.from({ length: SAMPLES + 1 }, (_, step) => {
+        const u = step / SAMPLES;
+        return { u, m: morphProgress(u), rise: riseProgress(u) };
+    });
+}
 /** 工具栏在形变进度走到这里时收完、淡完（五十五毫秒上下）。比形状早：多出来的东西先走，剩下的才是气泡。 */
 const CHROME_GONE_AT = 0.8;
 /** 工具栏收到最小时的缩放。不收到零：它是淡掉的，缩放只负责「往角里退」的那个方向感。 */
@@ -6623,17 +6637,16 @@ function startMorph(frame, bubble, end) {
     // 这一段用哪一套参数：默认值，或者浏览器里那一份覆盖（见 `readTuning`）。现读一次，所以调完参数
     // 发下一条消息就是新的，不必刷新页面。
     tuning = readTuning();
-    // 整段时间线：每个采样点上的形变进度与横向进度，以及由它们推出来的外框、内边距、行高、可排字的宽度。
+    const path = tuning === DEFAULT_TUNING ? DEFAULT_PATH : samplePath();
     const samples = [];
-    for (let step = 0; step <= SAMPLES; step += 1) {
-        const u = step / SAMPLES;
-        const m = morphProgress(u);
+    for (const { u, m, rise } of path) {
         const width = W0 + (W1 - W0) * m;
         const left = from.left + (to.left - from.left) * m;
         const right = from.right + (to.right - from.right) * m;
         samples.push({
             u,
             m,
+            rise,
             width,
             // 位移把外框推到上限之外时，多出来的那一段不画。位移与形变走同一个 `m`（见 `travel`），
             // 所以曲线本身已经把右边缘钉在 `[origin.right, end.right]` 里，这一项只是保险。
@@ -6696,11 +6709,10 @@ function startMorph(frame, bubble, end) {
     // 位移交给**合成器**：一整段 `transform` 关键帧。它与形状走同一条时间轴（同一个 `FLIGHT_MS`、同一批
     // `offset`），所以「一起走、一起停」是时间轴的保证，不是时序上的巧合。左边从卡片的左边走到气泡的
     // 左边，右边由宽度决定，两条边都单调。
-    // 纵向就是弹簧本身，**不补任何下限**：过冲幅度 = 行程 × 1.52%，只由 `RISE_DAMPING` 决定
-    // 窄气泡、短行程弹得少，长行程弹得多；补下限会让每次飞行都弹同样一段。
+    // 纵向过冲按行程等比缩放，短距离不补最小弹跳。
     const travel = run(mover, samples.map(sample => ({
         offset: sample.u,
-        transform: 'translate(' + dx * sample.m + 'px, ' + dy * riseProgress(sample.u) + 'px)',
+        transform: 'translate(' + dx * sample.m + 'px, ' + dy * sample.rise + 'px)',
     })));
     // 形状：壳缩到这一刻真正画得出来的那一段。原来这里是 `clip-path: inset(...)`，它**上不了合成器**
     // ——读者在慢机器上抓到过「位移在合成器上继续走、裁剪冻在主线程」，一整张卡片被平移出消息列。
@@ -6726,24 +6738,6 @@ function startMorph(frame, bubble, end) {
     const corners = run(shell, between(0, tuning.morphEnd, sample => ({
         borderRadius: cornerRadius(sample.radius, sample.visible / boxWidth, sample.height / boxHeight),
     })));
-    /**
-     * 这一刻的进度（0 到 1），取自**位移那条动画**自己的 `currentTime`。
-     *
-     * 位移与形状现在由同一条时间轴驱动，本来就不会互相领先；读动画自己的时间而不是墙上时钟，为的是起手
-     * 那一两帧：WAAPI 动画那时还是 pending（`startTime` 没定），按 offset 0 画——也就是**整张输入卡片**，
-     * 而墙上时钟已经走了十几毫秒。实测抓到的屏幕帧：替身左边缘还是 317（卡片左边），右边缘已经从 1030
-     * 拉到视口最右 1073。读动画自己的时间，两边就永远落在同一格上：动画 pending 时它读 0，替身也停在
-     * 起手那一格。
-     */
-    const progress = () => {
-        const raw = travel.currentTime;
-        if (typeof raw !== 'number')
-            return 0;
-        const u = raw / exports.FLIGHT_MS;
-        if (!(u > 0))
-            return 0;
-        return u > 1 ? 1 : u;
-    };
     /** 壳归一了没有（见 `compact`）。 */
     let normalized = false;
     /**
@@ -6846,50 +6840,7 @@ function startMorph(frame, bubble, end) {
         })));
         run(layer, stepOpacity(window.from, window.until));
     }
-    // 预热：全部动画先停在起手那一格（见 `Morph.play`）。替身刚插进文档，第一次 raster 要跨一两个
-    // 合成器帧；这期间合成器上的时间轴照走、屏幕上却还没有它的像素，等 `send-flight` 的预热帧走完
-    // 再起跑，第一眼才落在起手格上。
-    for (const animation of animations) {
-        animation.pause();
-        animation.currentTime = 0;
-    }
-    /** 起跑了没有（见 `Morph.play`）。 */
-    let started = false;
-    /** 起跑那一刻的墙钟；没起跑时为 null。起首对齐拿它当尺子（见 `alignStart`）。 */
-    let playedAt = null;
-    /** 首帧对齐做过没有（见 `Morph.alignStart`）。 */
-    let aligned = false;
-    /** 见 `Morph.play`。 */
-    const play = () => {
-        if (started)
-            return;
-        started = true;
-        playedAt = performance.now();
-        // 只 play，不写 startTime：让浏览器在**下一次渲染更新**时自己定起点。见 `Morph.play` 的文档
-        // ——把起点钉在这一帧，这一帧画了多久，屏幕第一次看见替身时动画就已经走了多久。
-        for (const animation of animations)
-            animation.play();
-    };
-    /** 见 `Morph.alignStart`。 */
-    const alignStart = () => {
-        if (aligned)
-            return;
-        const raw = travel.currentTime;
-        if (typeof raw !== 'number' || raw <= 0)
-            return;
-        aligned = true;
-        if (playedAt === null)
-            return;
-        const ahead = raw - (performance.now() - playedAt);
-        if (ahead <= ALIGN_TOLERANCE_MS)
-            return;
-        for (const animation of animations) {
-            const start = animation.startTime;
-            if (typeof start === 'number')
-                animation.startTime = start + ahead;
-        }
-    };
-    return { wrapper, compact, progress, play, alignStart, animations, finished: settled(travel) };
+    return runningMorph(wrapper, travel, animations, compact);
 }
 /**
  * 替身最外层的层级。
@@ -6943,9 +6894,8 @@ function mountSlab(snapshot, origin) {
 /**
  * 色块替身的起飞：位置、形状、圆角、颜色与字层共用一条时间轴。
  *
- * **字是起飞这一刻现排的**（见 `slabWindows`）：沿途每个宽度排一遍，折行/行高一样的归成一段，每段一层，
- * 宽度写死。动画期间只动 `transform` 与 `opacity`，主线程一格都不碰；换行是"提前算好"的，不是
- * "让浏览器逐帧重排"。
+ * 单行短消息复用回显已经排好的正文；需要沿途换行的消息才探测不同宽度，按折行和行高分层。
+ * 字层在起飞前排好，途中只动 transform 和 opacity。
  */
 function startSlab(frame, bubble, end) {
     if (end.width === 0 || end.height === 0)
@@ -6967,23 +6917,18 @@ function startSlab(frame, bubble, end) {
         right: pixel(style.borderRightWidth) + pixel(style.paddingRight),
         lineHeight: pixel(style.lineHeight),
     };
+    const bottomPadding = pixel(style.paddingBottom) + pixel(style.borderBottomWidth);
+    const color = style.backgroundColor;
     tuning = readTuning();
-    // 起飞这一刻才显形：气泡从输入框里长出来，就是从这一帧开始的（理由见 `SLAB_HOLD_OPACITY`）。
-    mover.style.opacity = '1';
-    // 气泡色原样交出去，**不合成到实色底上**：`tint` 本来就不透明地盖在 `mover` 上，透出来的还是同一块底。
-    // 深色的气泡色常常是半透明的提亮（`rgb(255 255 255 / 0.06)` 这一类），拿一块浅底去合成会把它整块提亮，
-    // 落定接上真气泡时再跳一下。
-    tint.style.background = style.backgroundColor;
-    // 每一格：外框、位移、圆角，外加**字的站位与可排字宽度**。字那几项与克隆那条同源（`Sample`）。
-    const samples = Array.from({ length: SAMPLES + 1 }, (_, step) => {
-        const u = step / SAMPLES;
-        const m = morphProgress(u);
+    const path = tuning === DEFAULT_TUNING ? DEFAULT_PATH : samplePath();
+    const samples = path.map(({ u, m, rise }) => {
         const width = W0 + (W1 - W0) * m;
         const left = from.left + (to.left - from.left) * m;
         const right = from.right + (to.right - from.right) * m;
         return {
             u,
             m,
+            rise,
             width,
             visible: width,
             height: H0 + (H1 - H0) * m,
@@ -6994,11 +6939,15 @@ function startSlab(frame, bubble, end) {
             lineHeight: from.lineHeight + (to.lineHeight - from.lineHeight) * m,
         };
     });
-    // 字：沿途每个宽度排一遍，折行一样、行高一档的归段。行数变多时字会把外框撑高，`slabWindows` 顺手
-    // 把 `sample.height` 改掉——否则多行的正文会顶出气泡的底边。
-    const bottomPadding = pixel(style.paddingBottom) + pixel(style.borderBottomWidth);
-    // `draft` 传 false：色块这条没有草稿克隆，第一段就是气泡自己的写法，不必在 `DRAFT_HANDOFF_AT` 拆一次。
-    const windows = textWindows(bubble, style, samples, to.lineHeight, bottomPadding, false);
+    // 终点已排成一行且沿途只会更宽，直接使用宿主的排版，不挂离屏探针。
+    // 多行或反向变宽仍逐段计算折行，并按文字高度撑开外框。
+    const contentHeight = H1 - to.top - bottomPadding;
+    const contentWidth = W1 - to.left - to.right;
+    const singleLine = to.lineHeight > 0 && contentHeight > 0 && contentHeight <= to.lineHeight + 1
+        && contentWidth > 0 && W0 - from.left - from.right >= contentWidth;
+    const windows = singleLine
+        ? [{ from: 0, until: 1, width: contentWidth, lineHeight: to.lineHeight }]
+        : textWindows(bubble, style, samples, to.lineHeight, bottomPadding, false);
     // 圆度与克隆那一版同一套：从卡片自己的走到气泡自己的，按进度的平方根插值。
     const shortStart = Math.min(W0, H0);
     const shortEnd = Math.min(W1, H1);
@@ -7009,6 +6958,10 @@ function startSlab(frame, bubble, end) {
         const share = shareStart + (shareEnd - shareStart) * Math.sqrt(sample.m);
         sample.radius = (short / 2) * share;
     }
+    // 先读完排字样式再改已挂载的替身。半透明气泡色仍叠在起手底色上。
+    const layers = windows.map(window => ({ window, plate: slabPlate(bubble, style, window, W0, H0) }));
+    mover.style.opacity = '1';
+    tint.style.background = color;
     const timing = { duration: exports.FLIGHT_MS, easing: 'linear', fill: 'forwards' };
     const animations = [];
     /**
@@ -7024,33 +6977,40 @@ function startSlab(frame, bubble, end) {
     // 形状走 scale 而不是 width/height——后者是布局属性，逐帧改它等于逐帧重排整棵子树。
     const travel = run(mover, samples.map(sample => ({
         offset: sample.u,
-        transform: 'translate(' + dx * sample.m + 'px, ' + dy * riseProgress(sample.u) + 'px) scale('
+        transform: 'translate(' + dx * sample.m + 'px, ' + dy * sample.rise + 'px) scale('
             + (sample.width / W0) + ', ' + (sample.height / H0) + ')',
     })));
-    run(mover, samples.map(sample => ({
-        offset: sample.u,
+    // 形变收尾以后只剩上升。其余轨道保留最后一格，不重复构建静止的关键帧。
+    const shapeEnd = samples.find(sample => sample.m === 1)?.u ?? 1;
+    run(mover, betweenFrames(samples, 0, shapeEnd, sample => ({
         borderRadius: cornerRadius(sample.radius, sample.width / W0, sample.height / H0),
     })));
-    run(tint, samples.map(sample => ({
-        offset: sample.u,
+    run(tint, betweenFrames(samples, 0, shapeEnd, sample => ({
         opacity: String(Math.min(1, sample.m * 1.6)),
     })));
-    // 字层：每层只在自己的窗口里亮，窗口外完全透明。一层字是两个元素——`plate` 抵消 mover 的缩放、
-    // `layer` 在自己窗口的宽度上排好只做平移（见 `slabLayer`）。
-    for (const window of windows) {
-        const plate = slabPlate(bubble, style, window, W0, H0);
-        // 挂在 tint 之后：字的上面没有别的东西了。
+    for (const { window, plate } of layers) {
         mover.appendChild(plate);
         const layer = plate.firstElementChild;
-        run(plate, betweenFrames(samples, window.from, window.until, sample => ({
+        const until = Math.min(window.until, shapeEnd);
+        run(plate, betweenFrames(samples, window.from, until, sample => ({
             transform: 'scale(' + W0 / Math.max(sample.width, MIN_REVERSE_DIVISOR) + ', '
                 + H0 / Math.max(sample.height, MIN_REVERSE_DIVISOR) + ')',
         })));
-        run(layer, betweenFrames(samples, window.from, window.until, sample => ({
+        run(layer, betweenFrames(samples, window.from, until, sample => ({
             transform: slabShift(sample, window),
         })));
-        run(plate.firstElementChild, stepOpacity(window.from, window.until));
+        if (layers.length > 1)
+            run(layer, stepOpacity(window.from, window.until));
     }
+    return runningMorph(wrapper, travel, animations);
+}
+/**
+ * animate() 本身就会在下一次渲染更新时同步起跑。不先暂停再等帧，也不把 startTime 钉到提交长帧开头。
+ * 位移和形变的进度只认浏览器的时间轴：pending 期间仍是起手格。
+ */
+function runningMorph(wrapper, travel, animations, compact = () => { }) {
+    const playedAt = performance.now();
+    let aligned = false;
     const progress = () => {
         const raw = travel.currentTime;
         if (typeof raw !== 'number')
@@ -7060,21 +7020,6 @@ function startSlab(frame, bubble, end) {
             return 0;
         return u > 1 ? 1 : u;
     };
-    for (const animation of animations) {
-        animation.pause();
-        animation.currentTime = 0;
-    }
-    let started = false;
-    let playedAt = null;
-    let aligned = false;
-    const play = () => {
-        if (started)
-            return;
-        started = true;
-        playedAt = performance.now();
-        for (const animation of animations)
-            animation.play();
-    };
     const alignStart = () => {
         if (aligned)
             return;
@@ -7082,8 +7027,6 @@ function startSlab(frame, bubble, end) {
         if (typeof raw !== 'number' || raw <= 0)
             return;
         aligned = true;
-        if (playedAt === null)
-            return;
         const ahead = raw - (performance.now() - playedAt);
         if (ahead <= ALIGN_TOLERANCE_MS)
             return;
@@ -7093,10 +7036,7 @@ function startSlab(frame, bubble, end) {
                 animation.startTime = start + ahead;
         }
     };
-    return {
-        wrapper, compact: () => {
-        }, progress, play, alignStart, animations, finished: settled(travel)
-    };
+    return { wrapper, compact, progress, alignStart, animations, finished: settled(travel) };
 }
 /** 替身最外层上的标记。它只是个排查用的把手，样式一条都不挂在它上面。 */
 const GHOST_ATTRIBUTE = 'data-chat-ux-send-ghost';
@@ -8871,8 +8811,11 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.installCompactShell = installCompactShell;
 /** 简洁档按轮次投影原生消息，切换展示或卸载时恢复默认投影。 */
 const dsh_client_ui_primitives_1 = require("@deepseek-ai/dsh-client-ui-primitives");
+const scheduler_1 = require("../motion/scheduler");
 const activity_1 = require("./activity");
+const activity_playback_1 = require("./activity-playback");
 const motion_1 = require("./motion");
+const motion_styles_1 = require("./motion-styles");
 const turn_plan_1 = require("./turn-plan");
 const whale_playback_1 = require("./whale-playback");
 const compact_styles_1 = require("./compact-styles");
@@ -9024,7 +8967,7 @@ function projectFlow(flow, sessionId, options, chinese, playback) {
         return undefined;
     }
     const style = document.createElement("style");
-    style.textContent = compact_styles_1.COMPACT_SECTION_CSS + motion_1.COMPACT_MOTION_CSS;
+    style.textContent = compact_styles_1.COMPACT_SECTION_CSS + motion_1.COMPACT_MOTION_CSS + motion_styles_1.COMPACT_COUNT_CSS;
     // 默认槽不带名字。退出简洁档后只留它原序透传全部原生行，包括将来追加的消息。
     const original = document.createElement("slot");
     original.setAttribute("data-chat-ux-default", "");
@@ -9113,7 +9056,7 @@ function projectFlow(flow, sessionId, options, chinese, playback) {
                 live.dispose();
                 live = undefined;
             }
-            section.update(liveNow, native, part.info.interrupted === true, part.answerOutside === true, first, part.openSegment === true);
+            section.update(liveNow, native, part.info.interrupted === true, first, part.openSegment === true);
             if (!liveNow)
                 continue;
             running = true;
@@ -9123,7 +9066,7 @@ function projectFlow(flow, sessionId, options, chinese, playback) {
                 live?.dispose();
                 live = mountLiveHeader(section, clock.start, options, sessionId, chinese, playback);
             }
-            live.group(rows[part.end - 1]?.groupKey ?? "");
+            live.group(part.activityKey ?? "");
         }
         for (; cursor < elements.length; cursor++) {
             const row = elements[cursor];
@@ -9200,7 +9143,6 @@ function createSection(id, chinese) {
     body.addEventListener("scroll", syncScrollEdges);
     let mode;
     let nativeButton = null;
-    let answerCollapsed = false;
     const setOpen = (open) => {
         if (button.getAttribute("aria-expanded") === String(open) && body.hasAttribute("hidden") !== open)
             return;
@@ -9218,9 +9160,8 @@ function createSection(id, chinese) {
         setOpen(true);
     });
     return { element, title, button, body, content, slot, after,
-        // answerOutside 为真时最终正文已经移出收纳区，组体先收起，运行中的组头仍保留；
-        // openSegment 是轮次运行中被追加消息断出的前一段，正文出现前保持展开且不显示组头
-        update(active, native, interrupted, answerOutside = false, nativeOwned = true, openSegment = false) {
+        // 正文投到 after 插槽不影响开合。只有本轮结束才将展示权交还原生标题。
+        update(active, native, interrupted, nativeOwned = true, openSegment = false) {
             // 正常结束沿用原生时长按钮及其开合状态；插话使它不可用时，各段自己开合。
             nativeButton = native && !native.disabled ? native : null;
             const next = openSegment ? "open" : active ? "live" : nativeOwned && nativeButton ? "native" : "closed";
@@ -9228,15 +9169,12 @@ function createSection(id, chinese) {
                 setOpen(nativeButton?.getAttribute("aria-expanded") === "true");
             const hideTitle = nativeOwned && native !== null && !nativeButton;
             const desiredTitleHidden = next === "open" || hideTitle;
-            const answerChanged = answerCollapsed !== answerOutside;
-            if (mode === next && title.hidden === desiredTitleHidden && !answerChanged)
+            if (mode === next && title.hidden === desiredTitleHidden)
                 return;
             const changed = mode !== next;
             mode = next;
-            answerCollapsed = answerOutside;
             title.hidden = desiredTitleHidden;
             button.hidden = mode === "native" || mode === "open";
-            button.toggleAttribute("data-live", active);
             if (mode === "native")
                 return;
             if (mode === "open") {
@@ -9245,9 +9183,7 @@ function createSection(id, chinese) {
                 return;
             }
             if (changed)
-                setOpen((active || interrupted) && !answerOutside);
-            else if (answerChanged)
-                setOpen(!answerOutside && active);
+                setOpen(active || interrupted);
             if (!active)
                 button.textContent = native?.textContent?.trim() || (chinese ? "工作过程" : "Work details");
         },
@@ -9272,7 +9208,47 @@ function mountLiveHeader(section, start, options, sessionId, chinese, playback) 
     const timerId = window.setInterval(updateTime, 1000);
     let groupKey;
     let stopActivity;
-    const idle = chinese ? "正在处理" : "Working";
+    const player = (0, activity_playback_1.createActivityPlayback)(chinese);
+    const scope = scheduler_1.motion.createScope("compact-activity", "decoration");
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let wake = 0;
+    let resume = false;
+    const request = () => {
+        if (wake)
+            window.clearTimeout(wake);
+        wake = 0;
+        if (!document.hidden)
+            scope.schedule(paint);
+    };
+    const paint = () => {
+        if (document.hidden)
+            return;
+        const { frame, interval, wait } = player.next(performance.now(), resume || reduced.matches);
+        resume = false;
+        if (frame) {
+            const added = frame.added === undefined ? "" : ` +${frame.added}`;
+            const removed = frame.removed === undefined ? "" : ` -${frame.removed}`;
+            button.setAttribute("aria-label", (0, activity_1.activityLabel)(frame, true) + added + removed);
+            motion.update(frame, interval);
+        }
+        if (wait === undefined)
+            return;
+        if (wait > 20)
+            wake = window.setTimeout(request, wait - 12);
+        else
+            request();
+    };
+    const receive = (frame, batch) => {
+        // 恢复可见时 next 会丢弃旧队列；这里也要识别同批已结束的工具。
+        player.push(frame, batch, performance.now());
+        request();
+    };
+    const onVisibility = () => {
+        resume = true;
+        request();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    reduced.addEventListener("change", request);
     // 仅跟随这一个运行段。拖动滚动条、滚轮回看时让位，读者回到底部后再跟随。
     let following = true;
     let lastTop = 0;
@@ -9302,26 +9278,23 @@ function mountLiveHeader(section, start, options, sessionId, chinese, playback) 
         group(key) {
             if (groupKey === key)
                 return;
+            const newGroup = groupKey !== undefined;
             groupKey = key;
             stopActivity?.();
             stopActivity = undefined;
-            const clear = () => {
-                button.setAttribute("aria-label", idle);
-                motion.update({ kind: "idle", text: "", lineKey: "idle", onlyThinking: false });
-            };
-            if (!key)
-                return clear();
-            stopActivity = (0, activity_1.watchActivity)(options.slots, sessionId, key, chinese, options.liveDiff, frame => {
-                if (frame.kind === "closed")
-                    return clear();
-                const added = frame.added === undefined ? "" : ` +${frame.added}`;
-                const removed = frame.removed === undefined ? "" : ` -${frame.removed}`;
-                button.setAttribute("aria-label", (frame.text || idle) + added + removed);
-                motion.update(frame);
-            }, dsh_client_ui_primitives_1.diffTotals);
+            if (!key) {
+                receive({ kind: "idle", text: "", lineKey: "idle", onlyThinking: false }, []);
+                return;
+            }
+            stopActivity = (0, activity_1.watchActivity)(options.slots, sessionId, key, chinese, options.liveDiff, receive, dsh_client_ui_primitives_1.diffTotals, newGroup);
         },
         dispose() {
             stopActivity?.();
+            document.removeEventListener("visibilitychange", onVisibility);
+            reduced.removeEventListener("change", request);
+            if (wake)
+                window.clearTimeout(wake);
+            scope.dispose();
             size.disconnect();
             body.removeEventListener("scroll", onScroll);
             body.removeEventListener("wheel", onWheel);
@@ -9336,9 +9309,14 @@ function mountLiveHeader(section, start, options, sessionId, chinese, playback) 
     __registry["chat/compact/activity.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.activityLabel = activityLabel;
 exports.readTurnInfo = readTurnInfo;
 exports.watchActivity = watchActivity;
 const file_intent_1 = require("./file-intent");
+function activityLabel(frame, includeTool) {
+    const tool = includeTool && frame.tool && frame.tool !== frame.text ? frame.tool + " · " : "";
+    return tool + frame.text;
+}
 const FLOW_SLOT = "conversation.chat.flow";
 /** 每轮只在结构变化时读控制行。宿主的 answerStep 才能区分阶段正文和真正的最终答复。 */
 function readTurnInfo(slots, sessionId, nodeKey, replies) {
@@ -9377,7 +9355,7 @@ function readTurnInfo(slots, sessionId, nodeKey, replies) {
         return {};
     }
 }
-function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit, countDiff) {
+function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit, countDiff, includeInitialCalls = false) {
     let disposed = false;
     let busy = false;
     let dirty = false;
@@ -9392,9 +9370,9 @@ function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit, coun
     let members = [];
     let cachedTurn;
     let cachedStartTime;
-    let lineSignature = "";
-    let lineSequence = 0;
-    let lineKey = "";
+    const seenCalls = new Set();
+    const settledBlocks = new WeakSet();
+    let baseline = false;
     let lastFrame;
     function fallbackDraft() {
         // 短暂读不到快照不代表结束；只有 closed 才能撤销本组订阅。
@@ -9407,15 +9385,10 @@ function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit, coun
         };
     }
     function finalizeDraft(draft) {
-        if (draft.signature !== lineSignature) {
-            lineSignature = draft.signature;
-            lineSequence += 1;
-            lineKey = groupKey + ":" + lineSequence;
-        }
         const frame = {
             kind: draft.kind,
             text: draft.text,
-            lineKey,
+            lineKey: groupKey + ":" + draft.signature,
             onlyThinking: draft.onlyThinking,
         };
         if (draft.startTime !== undefined)
@@ -9546,7 +9519,7 @@ function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit, coun
             readNode(key, source);
         }
     }
-    function readFrame() {
+    function readFrame(batch) {
         if (!keyedHooks)
             syncFlowEntry();
         if (groupSource === undefined)
@@ -9572,7 +9545,14 @@ function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit, coun
         }
         if (!closed && (changed || nodeSubscriptions.size !== members.length))
             syncNodeSubscriptions(members);
-        if (closed && cachedStartTime === undefined && members[0]) {
+        if (closed && (baseline || includeInitialCalls) && lastFrame?.kind !== "closed") {
+            for (const member of members) {
+                const source = nodeSubscriptions.get(member.key)?.source ?? resolveSource("chatNode", member.key);
+                if (source)
+                    readNode(member.key, source);
+            }
+        }
+        else if (closed && cachedStartTime === undefined && members[0]) {
             const key = members[0].key;
             const source = resolveSource("chatNode", key);
             if (source)
@@ -9581,6 +9561,27 @@ function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit, coun
         cachedStartTime ??= readTurnStartTime(members, nodes);
         const startTime = cachedStartTime;
         const onlyThinking = computeOnlyThinking(members, nodes);
+        // 同一帧内派发并结束的子调用也留在 subCalls 中。切入已有会话时只记基线，不补播历史。
+        const fresh = [];
+        const latest = findLatestRunningTool(members, nodes, settledBlocks, (block, memberKey) => {
+            const id = stringValue(block.callId);
+            if (!id)
+                return;
+            const key = JSON.stringify([memberKey, id, block.isError === true]);
+            if (seenCalls.has(key))
+                return;
+            seenCalls.add(key);
+            if (baseline || includeInitialCalls)
+                fresh.push({ block, memberKey });
+        });
+        baseline = true;
+        let running;
+        for (const { block, memberKey } of fresh) {
+            const item = toolFrame(block, memberKey, onlyThinking);
+            batch.push(item);
+            if (latest?.block === block)
+                running = item;
+        }
         if (closed) {
             disposeNodeSubscriptions();
             return finalizeDraft({
@@ -9591,43 +9592,8 @@ function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit, coun
                 ...(startTime === undefined ? {} : { startTime }),
             });
         }
-        const runningTool = findLatestRunningTool(members, nodes);
-        if (runningTool !== undefined) {
-            const block = runningTool.block;
-            const name = normalizeInline(stringValue(block.name));
-            const callId = stringValue(block.callId);
-            const args = recordOf(block.args);
-            const preparing = block.phase === "preparing";
-            if (name === "write" || name === "edit" || name === "apply_patch") {
-                const intent = (0, file_intent_1.readFileCall)(name, block, !preparing || liveDiffOn(liveDiff), countDiff);
-                return finalizeDraft(buildFileDraft(intent, callId || runningTool.memberKey, onlyThinking, startTime));
-            }
-            if (name === "run_code" && preparing) {
-                const code = args && argTextPrefix(args, "code", file_intent_1.MAX_INTENT_LENGTH + 1);
-                const intent = code ? (0, file_intent_1.readFileIntent)(code) : null;
-                if (intent) {
-                    const preview = liveDiffOn(liveDiff) ? intent : { tool: intent.tool, path: intent.path };
-                    return finalizeDraft(buildFileDraft(preview, callId || runningTool.memberKey, onlyThinking, startTime));
-                }
-            }
-            const activity = toolActivity(name);
-            let detail = readToolDetail(args);
-            if (detail === "" && activity === "tools" && name !== "" && args !== undefined && argClosed(args)) {
-                detail = boundHead(name, MAX_TEXT_UNITS);
-            }
-            const label = toolLabel(activity, chinese);
-            const text = boundHead(detail === "" ? label : label + " · " + detail, MAX_TEXT_UNITS);
-            const identity = callId !== ""
-                ? callId
-                : runningTool.memberKey + ":" + name + ":" + (numberValue(block.time) ?? 0);
-            return finalizeDraft({
-                kind: "tool",
-                text,
-                signature: JSON.stringify(["tool", identity, name]),
-                onlyThinking,
-                ...(startTime === undefined ? {} : { startTime }),
-            });
-        }
+        if (latest)
+            return running ?? toolFrame(latest.block, latest.memberKey, onlyThinking);
         const reasoning = findLatestLiveReasoning(members, nodes);
         if (reasoning !== undefined) {
             if (reasoning.kind === "line") {
@@ -9655,18 +9621,45 @@ function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit, coun
             ...(startTime === undefined ? {} : { startTime }),
         });
     }
-    function buildFileDraft(intent, identity, onlyThinking, startTime) {
-        const { tool, added, removed } = intent;
-        const path = normalizeInline(intent.path);
-        const text = path ? formatFileText(fileIntentVerb(tool, chinese), path) : toolLabel(toolActivity(tool), chinese);
+    function toolFrame(block, memberKey, onlyThinking) {
+        const name = normalizeInline(stringValue(block.name));
+        const args = recordOf(block.args);
+        const preparing = block.phase === "preparing";
+        const identity = stringValue(block.callId) || memberKey + ":" + (numberValue(block.time) ?? 0);
+        let file = null;
+        if (name === "write" || name === "edit" || name === "apply_patch") {
+            file = (0, file_intent_1.readFileCall)(name, block, !preparing || liveDiffOn(liveDiff), countDiff);
+        }
+        if (name === "run_code" && preparing) {
+            const code = args && argTextPrefix(args, "code", file_intent_1.MAX_INTENT_LENGTH + 1);
+            const intent = code ? (0, file_intent_1.readFileIntent)(code) : null;
+            if (intent)
+                file = liveDiffOn(liveDiff) ? intent : { tool: intent.tool, path: intent.path };
+        }
+        const tool = file?.tool ?? name;
+        const icon = toolActivity(tool);
+        const added = tool === "run_code" ? (0, file_intent_1.readCodeLines)(block) || undefined : file?.added;
+        let text = "";
+        if (args && argHas(args, "description")) {
+            const description = argTextPrefix(args, "description", ARGUMENT_PREFIX_CHARS) ?? stringValue(argValue(args, "description"));
+            text = boundHead(normalizeInline(description), MAX_TEXT_UNITS);
+        }
+        if (!text && file?.path)
+            text = boundTail(normalizeInline(file.path), MAX_TEXT_UNITS);
+        if (!text && !file)
+            text = readToolDetail(args);
+        if (!text && icon === "questions")
+            text = chinese ? "等你确认" : "Waiting for you";
+        if (!text)
+            text = boundHead(tool, MAX_TEXT_UNITS);
         return {
-            kind: "file",
-            text,
-            signature: JSON.stringify(["file", identity, tool, path]),
-            onlyThinking,
-            ...(startTime === undefined ? {} : { startTime }),
+            kind: file ? "file" : "tool",
+            text, icon, tool, onlyThinking,
+            lineKey: JSON.stringify([groupKey, memberKey, identity, tool]),
+            ...(block.isError === true ? { failed: true } : {}),
+            ...(cachedStartTime === undefined ? {} : { startTime: cachedStartTime }),
             ...(added === undefined ? {} : { added }),
-            ...(removed === undefined ? {} : { removed }),
+            ...(file?.removed === undefined ? {} : { removed: file.removed }),
         };
     }
     function refresh() {
@@ -9683,18 +9676,19 @@ function watchActivity(slots, sessionId, groupKey, chinese, liveDiff, emit, coun
                 if (disposed)
                     break;
                 let frame;
+                const batch = [];
                 try {
-                    frame = readFrame();
+                    frame = readFrame(batch);
                 }
                 catch (_error) {
                     // 单个源或异常载荷不能打断组头，降级成空帧后等下一次更新恢复
                     frame = finalizeDraft(fallbackDraft());
                 }
-                if (lastFrame !== undefined && sameFrame(lastFrame, frame))
+                if (!batch.length && lastFrame !== undefined && sameFrame(lastFrame, frame))
                     continue;
                 lastFrame = frame;
                 try {
-                    emit(frame);
+                    emit(frame, batch);
                 }
                 catch (_error) {
                     // 外壳回调失败不能反向打断宿主源的发布或订阅
@@ -9743,24 +9737,9 @@ const MAX_TOOL_DEPTH = 256;
 const SIGNATURE_OPEN = "<signature>";
 const SIGNATURE_CLOSE = "</signature>";
 const DETAIL_KEYS = [
-    "title", "description", "objective", "task", "task_name", "name", "question", "questions", "prompt", "message",
+    "title", "objective", "task", "task_name", "name", "question", "questions", "prompt", "message",
     "command", "cmd", "queries", "query", "pattern", "url", "uri", "file_path", "path", "target", "action", "status",
 ];
-const TOOL_LABELS = {
-    read: { chinese: "正在读取文件", english: "Reading files" },
-    readImage: { chinese: "正在读取图片", english: "Reading images" },
-    write: { chinese: "正在写入文件", english: "Writing files" },
-    search: { chinese: "正在搜索代码", english: "Searching code" },
-    edit: { chinese: "正在编辑文件", english: "Editing files" },
-    commands: { chinese: "正在运行命令", english: "Running commands" },
-    code: { chinese: "正在运行代码", english: "Running code" },
-    webSearch: { chinese: "正在搜索网页", english: "Searching the web" },
-    webFetch: { chinese: "正在访问网页", english: "Visiting web pages" },
-    subagents: { chinese: "正在协调子智能体", english: "Coordinating subagents" },
-    plan: { chinese: "正在更新计划", english: "Updating the plan" },
-    questions: { chinese: "等待你的操作", english: "Waiting for your action" },
-    tools: { chinese: "正在调用工具", english: "Calling tools" },
-};
 function recordOf(value) {
     if (typeof value !== "object" || value === null || Array.isArray(value))
         return undefined;
@@ -9786,10 +9765,6 @@ function boundTail(text, maxUnits) {
     if (units.length <= maxUnits)
         return text;
     return "…" + units.slice(units.length - Math.max(1, maxUnits - 1)).join("");
-}
-function formatFileText(verb, path) {
-    const room = Math.max(1, MAX_TEXT_UNITS - Array.from(verb).length - 1);
-    return verb + " " + boundTail(path, room);
 }
 function sameFrame(left, right) {
     return left.kind === right.kind
@@ -9871,24 +9846,29 @@ function computeOnlyThinking(members, nodes) {
     }
     return true;
 }
-function findLatestRunningTool(members, nodes) {
+function findLatestRunningTool(members, nodes, settledBlocks, onChild) {
     const visitedObjects = new Set();
     const seenCallIds = new Set();
     let latest;
     let latestTime = -Infinity;
     const visit = (block, memberKey, depth) => {
-        if (depth > MAX_TOOL_DEPTH || visitedObjects.has(block))
+        if (depth > MAX_TOOL_DEPTH || visitedObjects.has(block) || settledBlocks.has(block))
             return;
         visitedObjects.add(block);
+        // DSH 复用已结束子树的快照，不必每次更新都重新处理整批旧调用。
+        if (block.kind === "tool-result")
+            settledBlocks.add(block);
         const callId = stringValue(block.callId);
         if (callId !== "") {
             if (seenCallIds.has(callId))
                 return;
             seenCallIds.add(callId);
         }
+        if (depth > 0)
+            onChild(block, memberKey);
         if (block.kind !== "tool-result") {
-            const rawTime = numberValue(block.time);
-            const time = rawTime ?? (latest === undefined ? 0 : latestTime);
+            const question = toolActivity(stringValue(block.name)) === "questions";
+            const time = question ? Infinity : numberValue(block.time) ?? 0;
             if (time >= latestTime) {
                 latest = { block, memberKey };
                 latestTime = time;
@@ -9908,7 +9888,7 @@ function findLatestRunningTool(members, nodes) {
             continue;
         const data = recordOf(node.data);
         const root = data === undefined ? undefined : recordOf(data.root);
-        if (root !== undefined && root.kind !== "tool-result")
+        if (root !== undefined)
             visit(root, member.key, 0);
     }
     return latest;
@@ -9993,22 +9973,11 @@ function toolActivity(name) {
         return "webFetch";
     if (name === "subagent" || name.startsWith("subagent_"))
         return "subagents";
-    if (["todo_write", "create_goal", "update_goal", "get_goal"].includes(name))
+    if (name.startsWith("timeline_") || ["todo_write", "create_goal", "update_goal", "get_goal"].includes(name))
         return "plan";
     if (name === "ask_user_question" || name === "request_user_input")
         return "questions";
     return "tools";
-}
-function toolLabel(activity, chinese) {
-    const labels = TOOL_LABELS[activity];
-    return chinese ? labels.chinese : labels.english;
-}
-function fileIntentVerb(tool, chinese) {
-    if (tool === "write")
-        return chinese ? "正在写入" : "Writing";
-    if (tool === "edit")
-        return chinese ? "正在编辑" : "Editing";
-    return chinese ? "正在修改" : "Updating";
 }
 function liveDiffOn(liveDiff) {
     try {
@@ -10024,17 +9993,6 @@ function argHas(args, key) {
         return true;
     try {
         return Reflect.apply(method, args, [key]) === true;
-    }
-    catch (_error) {
-        return false;
-    }
-}
-function argClosed(args) {
-    const method = args.closed;
-    if (typeof method !== "function")
-        return false;
-    try {
-        return Reflect.apply(method, args, []) === true;
     }
     catch (_error) {
         return false;
@@ -10130,6 +10088,7 @@ function readToolDetail(args) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.MAX_INTENT_LENGTH = void 0;
 exports.readFileIntent = readFileIntent;
+exports.readCodeLines = readCodeLines;
 exports.readFileCall = readFileCall;
 const file_input_1 = require("../file-mutation/file-input");
 const patch_preview_1 = require("../file-mutation/patch-preview");
@@ -10288,6 +10247,12 @@ function readFileIntent(code) {
     }
     return intent;
 }
+// 只在 code 参数还在书写时累计脚本行数。参数封口后即使仍在生成说明，也不再显示。
+function readCodeLines(block) {
+    if (block.phase !== "preparing" || !isFileArgs(block.args) || block.args.complete("code"))
+        return 0;
+    return (0, file_input_1.streamedLineCount)(block.args, "code");
+}
 /** 直接调用和程序子调用走相同的参数视图，不依赖文件变更行是否已展开。 */
 function readFileCall(tool, block, showCounts, countDiff) {
     const preparing = block.phase === "preparing";
@@ -10333,241 +10298,213 @@ function countLines(text) {
 }
     };
 
-    __registry["chat/compact/motion.js"] = function (module, exports, require) {
+    __registry["chat/compact/activity-playback.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.COMPACT_MOTION_CSS = void 0;
-exports.mountCompactMotion = mountCompactMotion;
+exports.createActivityPlayback = createActivityPlayback;
 const motion_text_1 = require("./motion-text");
-const motion_styles_1 = require("./motion-styles");
-var motion_styles_2 = require("./motion-styles");
-Object.defineProperty(exports, "COMPACT_MOTION_CSS", { enumerable: true, get: function () { return motion_styles_2.COMPACT_MOTION_CSS; } });
-function mountCompactMotion(container, turnStart, playback) {
-    const doc = container.ownerDocument;
-    const win = doc.defaultView ?? window;
-    // 图标
-    const icon = doc.createElement("span");
-    icon.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.icon, "");
-    icon.setAttribute("aria-hidden", "true");
-    // 单行文字
-    const line = doc.createElement("span");
-    line.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.line, "");
-    const track = doc.createElement("span");
-    track.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.track, "");
-    track.style.transform = "translateX(0px)";
-    let content = doc.createElement("span");
-    content.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.content, "");
-    let baseText = doc.createTextNode("");
-    content.appendChild(baseText);
-    track.appendChild(content);
-    line.appendChild(track);
-    container.appendChild(icon);
-    container.appendChild(line);
-    const releaseIcon = playback.mount(icon, turnStart);
-    let disposed = false;
-    let currentLineKey = null;
-    let displayedText = "";
-    let lastKeyChangeAt = Number.NEGATIVE_INFINITY;
-    let ghost = null;
-    let ghostTimer = 0;
-    let snapTimer = 0;
-    let countElement = null;
-    let addElement = null;
-    let removeElement = null;
-    let shownAdded;
-    let shownRemoved;
-    const reduced = win.matchMedia("(prefers-reduced-motion: reduce)");
-    let lineResizeObserver = null;
-    const replaceContent = (nextText, instant) => {
-        const nextContent = doc.createElement("span");
-        nextContent.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.content, "");
-        if (instant)
-            nextContent.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.instant, "");
-        const textNode = doc.createTextNode(nextText);
-        nextContent.appendChild(textNode);
-        track.replaceChild(nextContent, content);
-        content = nextContent;
-        baseText = textNode;
-    };
-    const measureLine = () => {
-        if (disposed)
-            return;
-        const lineWidth = line.getBoundingClientRect().width;
-        const trackWidth = track.getBoundingClientRect().width;
-        // 容器还没挂上或正被折叠时宽度为 0，先保留现状，等尺寸恢复后再量
-        if (!(lineWidth > 0))
-            return;
-        if (trackWidth - lineWidth <= 0.5) {
-            line.removeAttribute(motion_styles_1.COMPACT_ATTRIBUTE.overflow);
-            track.style.transform = "translateX(0px)";
-            return;
-        }
-        line.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.overflow, "true");
-        const shift = Math.max(0, trackWidth - lineWidth + motion_styles_1.COMPACT_LINE_TAIL_CLEARANCE_PX);
-        track.style.transform = `translateX(${-shift.toFixed(2)}px)`;
-    };
-    const syncCounts = (nextAdded, nextRemoved) => {
-        const added = normalizeCount(nextAdded);
-        const removed = normalizeCount(nextRemoved);
-        if (added === shownAdded && removed === shownRemoved)
-            return false;
-        shownAdded = added;
-        shownRemoved = removed;
-        if (added === undefined && removed === undefined) {
-            countElement?.remove();
-            countElement = null;
-            addElement = null;
-            removeElement = null;
-            return true;
-        }
-        if (countElement === null) {
-            countElement = doc.createElement("span");
-            countElement.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.count, "");
-            container.appendChild(countElement);
-        }
-        if (added === undefined) {
-            addElement?.remove();
-            addElement = null;
+/** 子调用按派发顺序播放；思考只保留最新目标，不把每次快照排成一条历史。 */
+function createActivityPlayback(chinese) {
+    const calls = [];
+    const idleTexts = [];
+    let lastHint = "";
+    let idleAt = 0;
+    let target;
+    let shown;
+    let lastCallAt = -Infinity;
+    let lastInterval = 0;
+    let lastThinkingAt = -Infinity;
+    let cadence = 160;
+    let lastRevealAt = 0;
+    let reveal;
+    let catchUp = false;
+    let segmenter;
+    const push = (frame, batch, now) => {
+        if (frame.icon === "questions") {
+            calls.length = 0;
+            lastInterval = 0;
         }
         else {
-            if (addElement === null) {
-                addElement = doc.createElement("span");
-                addElement.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.added, "");
-                if (removeElement === null)
-                    countElement.appendChild(addElement);
-                else
-                    countElement.insertBefore(addElement, removeElement);
+            for (const item of batch) {
+                if (item.failed) {
+                    calls.length = 0;
+                    lastInterval = 0;
+                }
+                calls.push({ frame: item, at: now });
             }
-            addElement.textContent = `+${added}`;
+            if (calls.length > MAX_QUEUE)
+                calls.splice(0, calls.length - MAX_QUEUE);
         }
-        if (removed === undefined) {
-            removeElement?.remove();
-            removeElement = null;
-        }
-        else {
-            if (removeElement === null) {
-                removeElement = doc.createElement("span");
-                removeElement.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.removed, "");
-                countElement.appendChild(removeElement);
+        if (!frame.text) {
+            // 完成后只保留最后一条说明。队列里的调用仍按原始读数播放，不能改写原帧。
+            const last = batch.at(-1) ?? target;
+            if (!last) {
+                idleAt = now + IDLE_FIRST_MS;
+                target = { kind: "idle", text: "", lineKey: "idle", onlyThinking: false };
             }
-            removeElement.textContent = `-${removed}`;
-        }
-        return true;
-    };
-    const snapTrack = () => {
-        track.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.snap, "");
-        if (snapTimer !== 0)
-            win.clearTimeout(snapTimer);
-        snapTimer = win.setTimeout(() => {
-            snapTimer = 0;
-            if (disposed)
-                return;
-            track.removeAttribute(motion_styles_1.COMPACT_ATTRIBUTE.snap);
-        }, motion_styles_1.COMPACT_SNAP_MS);
-    };
-    const changeLine = (nextText, nextKey) => {
-        const now = win.performance.now();
-        const burst = now - lastKeyChangeAt < motion_styles_1.COMPACT_BURST_MS;
-        if (ghost !== null) {
-            ghost.remove();
-            ghost = null;
-        }
-        if (ghostTimer !== 0) {
-            win.clearTimeout(ghostTimer);
-            ghostTimer = 0;
-        }
-        const slide = !reduced.matches && !burst && displayedText !== "" && nextText !== "";
-        if (slide) {
-            const ghostElement = doc.createElement("span");
-            ghostElement.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.ghost, "");
-            ghostElement.toggleAttribute(motion_styles_1.COMPACT_ATTRIBUTE.thinking, content.hasAttribute(motion_styles_1.COMPACT_ATTRIBUTE.thinking));
-            ghostElement.setAttribute("aria-hidden", "true");
-            ghostElement.style.transform = track.style.transform === "" ? "translateX(0px)" : track.style.transform;
-            ghostElement.textContent = baseText.data;
-            line.appendChild(ghostElement);
-            ghost = ghostElement;
-            ghostTimer = win.setTimeout(() => {
-                ghostTimer = 0;
-                if (ghost === ghostElement)
-                    ghost = null;
-                ghostElement.remove();
-            }, motion_styles_1.COMPACT_GHOST_MS);
-        }
-        snapTrack();
-        replaceContent(nextText, !slide);
-        displayedText = nextText;
-        currentLineKey = nextKey;
-        lastKeyChangeAt = now;
-        if (!lineResizeObserver)
-            measureLine();
-    };
-    const update = ({ text, lineKey, kind, added, removed }) => {
-        if (disposed)
-            return;
-        const nextText = normalizeSingleLine(text);
-        const countsChanged = syncCounts(added, removed);
-        if (currentLineKey !== lineKey)
-            changeLine(nextText, lineKey);
-        content.toggleAttribute(motion_styles_1.COMPACT_ATTRIBUTE.thinking, kind === "thinking");
-        if (nextText === displayedText) {
-            if (countsChanged && !lineResizeObserver)
-                measureLine();
+            else {
+                target = last.added === undefined && last.removed === undefined
+                    ? last : { ...last, added: undefined, removed: undefined };
+            }
             return;
         }
-        const tail = (0, motion_text_1.appendedTail)(displayedText, nextText);
-        // 只保留一个文本节点。缓冲区让定长尾窗仍能平滑左移，超过上限就回收。
-        if (tail !== undefined && baseText.length + tail.length <= nextText.length + 80) {
-            baseText.appendData(tail);
+        if (frame.kind === "thinking") {
+            const gap = now - lastThinkingAt;
+            if (gap > 0 && gap < 1000 && target?.lineKey === frame.lineKey) {
+                cadence = Math.min(320, Math.max(50, 0.4 * cadence + 0.6 * gap));
+            }
+            lastThinkingAt = now;
+            if (calls.length || now < lastCallAt + lastInterval)
+                catchUp = true;
         }
         else {
-            snapTrack();
-            baseText.data = nextText;
+            catchUp = false;
+            reveal = undefined;
         }
-        displayedText = nextText;
-        if (!lineResizeObserver)
-            measureLine();
+        target = frame;
     };
-    if (typeof ResizeObserver === "function") {
-        lineResizeObserver = new ResizeObserver(measureLine);
-        lineResizeObserver.observe(line);
-        lineResizeObserver.observe(track);
-    }
-    else {
-        win.addEventListener("resize", measureLine);
-    }
-    doc.fonts?.addEventListener("loadingdone", measureLine);
-    const dispose = () => {
-        if (disposed)
-            return;
-        disposed = true;
-        releaseIcon();
-        lineResizeObserver?.disconnect();
-        win.removeEventListener("resize", measureLine);
-        doc.fonts?.removeEventListener("loadingdone", measureLine);
-        if (ghostTimer !== 0)
-            win.clearTimeout(ghostTimer);
-        if (snapTimer !== 0)
-            win.clearTimeout(snapTimer);
-        icon.remove();
-        line.remove();
-        countElement?.remove();
-        countElement = null;
-        addElement = null;
-        removeElement = null;
+    const next = (now, reduced = false) => {
+        if (!target)
+            return {};
+        if (reduced) {
+            calls.length = 0;
+            lastInterval = 0;
+            reveal = undefined;
+            catchUp = false;
+        }
+        const oldest = calls[0];
+        if (oldest) {
+            // 积压越多，切换越快。超过可绘制的帧数时等距取样，始终保留最后一个调用。
+            const budget = Math.max(0, oldest.at + MAX_LAG_MS - now);
+            const count = calls.length;
+            const interval = Math.max(MIN_INTERVAL_MS, Math.min(200, 720 / count, budget / count));
+            const wait = lastCallAt + Math.min(lastInterval, interval) - now;
+            if (wait > 0)
+                return { wait };
+            const slots = Math.max(1, Math.floor(budget / MIN_INTERVAL_MS));
+            const stride = Math.max(1, Math.floor(count / slots));
+            const chosen = slots === 1 ? calls[count - 1] ?? oldest : oldest;
+            calls.splice(0, stride);
+            lastCallAt = now;
+            lastInterval = interval;
+            reveal = undefined;
+            shown = chosen.frame;
+            return { frame: shown, interval, wait: interval };
+        }
+        if (target.lineKey !== shown?.lineKey && now < lastCallAt + lastInterval) {
+            return { wait: lastCallAt + lastInterval - now };
+        }
+        if (target.kind === "idle") {
+            if (now < idleAt)
+                return { wait: idleAt - now };
+            // 真正显示时才抽取，短暂空窗不消耗文案；新一轮首句也不重复上一句。
+            if (!idleTexts.length) {
+                for (const [zh, en] of IDLE_TEXTS)
+                    idleTexts.push(chinese ? zh : en);
+            }
+            let index = Math.floor(Math.random() * idleTexts.length);
+            if (idleTexts[index] === lastHint)
+                index = (index + 1) % idleTexts.length;
+            const [text] = idleTexts.splice(index, 1);
+            lastHint = text ?? "";
+            shown = { ...target, text: lastHint, lineKey: "idle:" + lastHint };
+            idleAt = now + IDLE_ROTATE_MS;
+            return { frame: shown, wait: IDLE_ROTATE_MS };
+        }
+        if (target === shown)
+            return {};
+        if (target.kind !== "thinking" || reduced) {
+            shown = target;
+            return { frame: target };
+        }
+        if (reveal?.frame !== target) {
+            const sameLine = shown?.lineKey === target.lineKey;
+            const suffix = sameLine && shown ? (0, motion_text_1.appendedTail)(shown.text, target.text) : target.text;
+            if (suffix === undefined || suffix.length <= 2) {
+                shown = target;
+                reveal = undefined;
+                catchUp = false;
+                return { frame: target };
+            }
+            segmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+            const units = Array.from(segmenter.segment(suffix), part => part.segment);
+            // 连续分块时沿用上帧以来的时间，不能让每次快照都只放出第一个字。
+            const elapsed = sameLine && reveal ? Math.min(64, now - lastRevealAt) : 0;
+            const duration = Math.min(catchUp ? 150 : cadence, units.length * 16);
+            reveal = { frame: target, units, start: now - elapsed, duration };
+            catchUp = false;
+        }
+        lastRevealAt = now;
+        const { units, start, duration } = reveal;
+        const visible = Math.max(1, Math.ceil(units.length * (now - start) / duration));
+        if (visible >= units.length) {
+            shown = target;
+            reveal = undefined;
+            return { frame: target };
+        }
+        const text = target.text.slice(0, -units.slice(visible).join("").length);
+        shown = { ...target, text };
+        return { frame: shown, wait: 0 };
     };
-    return { update, dispose };
+    return { push, next };
 }
-function normalizeSingleLine(text) {
-    return text
-        .replace(/[\r\n\t\f\v\u2028\u2029]+/g, " ")
-        .replace(/[\u0000-\u0008\u000e-\u001f]/g, "")
-        .trim();
-}
-function normalizeCount(value) {
-    if (value === undefined || !Number.isFinite(value))
-        return undefined;
-    return Math.max(0, Math.trunc(value));
-}
+const MAX_QUEUE = 256;
+const MAX_LAG_MS = 900;
+const MIN_INTERVAL_MS = 42;
+const IDLE_FIRST_MS = 5000;
+const IDLE_ROTATE_MS = 10000;
+const IDLE_TEXTS = [
+    ["我正在处理哦，请稍等…", "Working on it, just a moment…"],
+    ["再给我一点点时间…", "Give me a little more time…"],
+    ["让我理一理思路…", "Let me think this through…"],
+    ["容我琢磨一下…", "Let me mull that over…"],
+    ["咦，换个角度呢？", "Hmm, what if we tried another angle?"],
+    ["让我把线索串起来…", "Connecting the dots…"],
+    ["马上了，马上了…", "Almost there, almost there…"],
+    ["再找找线索…", "On the lookout for more clues…"],
+    ["等一下，我捋捋…", "Hang on, let me untangle this…"],
+    ["线头藏哪儿了？", "Where’s the end of this thread?"],
+    ["小鲸鱼潜水中…", "The little whale is diving…"],
+    ["咕噜咕噜，思绪冒泡中…", "Thoughts are bubbling up…"],
+    ["往深处再游一点…", "Swimming a little deeper…"],
+    ["小鲸鱼探出头来换口气…", "A little whale coming up for air…"],
+    ["思绪在水面下打了个转…", "Thoughts are swirling below the surface…"],
+    ["小鲸鱼还在这儿哦…", "Still here, fins and all…"],
+    ["尾巴一摆，继续想…", "A flick of the tail, and back to thinking…"],
+    ["正在深度求索…", "Deep in thought, deep in the sea…"],
+    ["脑海里泛起了涟漪…", "A few ripples of thought…"],
+    ["咕嘟，冒个泡…", "Just popping up for a breath…"],
+    ["我想把这件事说清楚…", "Finding a clear way to put it…"],
+    ["这个词，还是那个词？", "This word or that one?"],
+    ["怎么讲才不绕口呢？", "How can I say that without a tongue twister?"],
+    ["我在脑海里打个草稿…", "Sketching out a thought…"],
+    ["换个说法，重来一遍…", "Let me try that another way…"],
+    ["先抓大鱼，再捞小虾…", "Big fish first, then the shrimp…"],
+    ["让我组织一下语言…", "Putting it into words…"],
+    ["等我把这句话揉圆了…", "Smoothing out this sentence…"],
+    ["给思绪排个队…", "Lining up my thoughts…"],
+    ["拼图还差哪一块呢？", "Which puzzle piece am I missing?"],
+    ["先不急着下结论…", "Taking a moment before drawing conclusions…"],
+    ["再往下潜一米…", "Just one more metre down…"],
+    ["嗯？好像有点意思…", "Hmm, now that’s interesting…"],
+    ["从头到尾过一遍…", "Thinking it through from start to finish…"],
+    ["我的放大镜呢？", "Where’s my magnifying glass?"],
+    ["让我想想有没有遗漏…", "Thinking about what I might have missed…"],
+    ["一口吃不下，分几口…", "One bite at a time…"],
+    ["退后一步看看全貌…", "Stepping back for a wider view…"],
+    ["小线索，别跑…", "Come back here, little clue…"],
+    ["掉个头，再游一圈…", "Turning around for another lap…"],
+    ["思路正在慢慢成形…", "An idea is taking shape…"],
+    ["灵感灵感，收到请回答…", "Calling inspiration, do you copy?"],
+    ["脑内小齿轮转动中…", "Little gears are turning…"],
+    ["给想法一点发芽的时间…", "Giving an idea time to sprout…"],
+    ["把散落的想法拢一拢…", "Gathering a few loose thoughts…"],
+    ["一个一个来，想法们别挤…", "One at a time, ideas. No pushing…"],
+    ["让这个想法再酝酿一下…", "Letting that idea simmer…"],
+    ["我还在呢，稍等一下哦…", "Still here, just a moment…"],
+    ["嘘，听听脑海里的回声…", "Shh, listening for an echo…"],
+    ["谢谢你等我慢慢想…", "Thanks for giving me time to think…"],
+];
     };
 
     __registry["chat/compact/motion-text.js"] = function (module, exports, require) {
@@ -10593,12 +10530,314 @@ function appendedTail(previous, next) {
 }
     };
 
+    __registry["chat/compact/motion.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.COMPACT_MOTION_CSS = void 0;
+exports.mountCompactMotion = mountCompactMotion;
+const follow_step_1 = require("../follow/follow-step");
+const scheduler_1 = require("../motion/scheduler");
+const activity_1 = require("./activity");
+const counts_1 = require("./counts");
+const motion_text_1 = require("./motion-text");
+const motion_styles_1 = require("./motion-styles");
+var motion_styles_2 = require("./motion-styles");
+Object.defineProperty(exports, "COMPACT_MOTION_CSS", { enumerable: true, get: function () { return motion_styles_2.COMPACT_MOTION_CSS; } });
+function mountCompactMotion(container, turnStart, playback) {
+    const doc = container.ownerDocument;
+    const win = doc.defaultView ?? window;
+    // 图标
+    const icon = doc.createElement("span");
+    icon.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.icon, "");
+    icon.setAttribute("aria-hidden", "true");
+    const toolIcon = doc.createElementNS(SVG_NS, "svg");
+    toolIcon.setAttribute("aria-hidden", "true");
+    toolIcon.style.cssText = "display:none;flex:none;width:14px;height:14px;margin-inline-end:5px";
+    let currentSymbol;
+    // 单行文字
+    const line = doc.createElement("span");
+    line.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.line, "");
+    const track = doc.createElement("span");
+    track.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.track, "");
+    track.style.transform = "translateX(0px)";
+    let content = doc.createElement("span");
+    content.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.content, "");
+    let baseText = doc.createTextNode("");
+    content.appendChild(baseText);
+    track.appendChild(content);
+    line.appendChild(track);
+    container.append(icon, toolIcon, line);
+    const releaseIcon = playback.mount(icon, turnStart);
+    let disposed = false;
+    let currentLineKey = null;
+    let displayedText = "";
+    let lastKeyChangeAt = Number.NEGATIVE_INFINITY;
+    let ghost = null;
+    let ghostTimer = 0;
+    let snapTimer = 0;
+    let counts = (0, counts_1.createCompactCounts)(content);
+    const reduced = win.matchMedia("(prefers-reduced-motion: reduce)");
+    let lineResizeObserver = null;
+    const replaceContent = (nextText, instant) => {
+        const nextContent = doc.createElement("span");
+        nextContent.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.content, "");
+        if (instant)
+            nextContent.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.instant, "");
+        const textNode = doc.createTextNode(nextText);
+        nextContent.appendChild(textNode);
+        counts.dispose();
+        track.replaceChild(nextContent, content);
+        content = nextContent;
+        counts = (0, counts_1.createCompactCounts)(content);
+        baseText = textNode;
+    };
+    const scope = scheduler_1.motion.createScope("compact-thinking", "decoration");
+    let position = { top: 0, velocity: 0 };
+    let target = 0;
+    let previousTime = 0;
+    let thinking = false;
+    let reset = true;
+    let trimmed = false;
+    const glide = ({ time }) => {
+        if (position.top === target)
+            return;
+        const elapsed = previousTime ? time - previousTime : 16;
+        previousTime = time;
+        // 文字已按帧释放，不再截断落后距离，否则宽字符大块到达时仍会跳过一段。
+        position = reduced.matches ? { top: target, velocity: 0 } : (0, follow_step_1.followStep)(position, target, elapsed, Infinity);
+        if (position.top === target)
+            previousTime = 0;
+        track.style.transform = `translateX(${-position.top.toFixed(2)}px)`;
+        if (position.top !== target)
+            scope.schedule(glide);
+    };
+    const measureLine = () => {
+        if (disposed)
+            return;
+        const lineWidth = line.getBoundingClientRect().width;
+        if (!(lineWidth > 0))
+            return;
+        const overflow = track.getBoundingClientRect().width - lineWidth;
+        const shift = overflow > 0.5 ? overflow + motion_styles_1.COMPACT_LINE_TAIL_CLEARANCE_PX : 0;
+        if (shift > 0)
+            line.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.overflow, "true");
+        else
+            line.removeAttribute(motion_styles_1.COMPACT_ATTRIBUTE.overflow);
+        // 尾窗回收时坐标原点也左移，保留尚未追完的距离和速度。
+        if (trimmed)
+            position.top = Math.max(0, shift - (target - position.top));
+        trimmed = false;
+        target = shift;
+        if (reset || !thinking || reduced.matches || position.top >= target) {
+            reset = false;
+            previousTime = 0;
+            position = { top: target, velocity: 0 };
+        }
+        track.style.transform = `translateX(${-position.top.toFixed(2)}px)`;
+        if (position.top !== target)
+            scope.schedule(glide);
+    };
+    const snapTrack = () => {
+        track.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.snap, "");
+        if (snapTimer !== 0)
+            win.clearTimeout(snapTimer);
+        snapTimer = win.setTimeout(() => {
+            snapTimer = 0;
+            if (disposed)
+                return;
+            if (!thinking)
+                track.removeAttribute(motion_styles_1.COMPACT_ATTRIBUTE.snap);
+        }, motion_styles_1.COMPACT_SNAP_MS);
+    };
+    const changeLine = (nextText, nextKey, interval) => {
+        const now = win.performance.now();
+        const burst = now - lastKeyChangeAt < motion_styles_1.COMPACT_BURST_MS;
+        if (ghost !== null) {
+            ghost.remove();
+            ghost = null;
+        }
+        if (ghostTimer !== 0) {
+            win.clearTimeout(ghostTimer);
+            ghostTimer = 0;
+        }
+        const slide = !reduced.matches && (!burst || interval !== undefined) && displayedText !== "" && nextText !== "";
+        if (interval === undefined) {
+            line.style.removeProperty("--dsh-chat-ux-line-duration");
+            line.style.removeProperty("--dsh-chat-ux-line-easing");
+        }
+        else {
+            line.style.setProperty("--dsh-chat-ux-line-duration", `${Math.min(110, interval)}ms`);
+            line.style.setProperty("--dsh-chat-ux-line-easing", interval <= 110 ? "linear" : "ease-out");
+        }
+        if (slide) {
+            // 退场保留这一行最后的文字和读数，不把旧数字轮挂到下一次调用上。
+            const ghostElement = content.cloneNode(true);
+            ghostElement.removeAttribute(motion_styles_1.COMPACT_ATTRIBUTE.content);
+            ghostElement.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.ghost, "");
+            ghostElement.setAttribute("aria-hidden", "true");
+            ghostElement.style.transform = track.style.transform === "" ? "translateX(0px)" : track.style.transform;
+            line.appendChild(ghostElement);
+            ghost = ghostElement;
+            ghostTimer = win.setTimeout(() => {
+                ghostTimer = 0;
+                if (ghost === ghostElement)
+                    ghost = null;
+                ghostElement.remove();
+            }, interval === undefined ? motion_styles_1.COMPACT_GHOST_MS : Math.min(110, interval) + 24);
+        }
+        reset = true;
+        snapTrack();
+        replaceContent(nextText, !slide);
+        displayedText = nextText;
+        currentLineKey = nextKey;
+        lastKeyChangeAt = now;
+        measureLine();
+    };
+    const update = (frame, interval) => {
+        if (disposed)
+            return;
+        const { lineKey, kind, added, removed, icon: activity, failed } = frame;
+        const glyph = activity ? TOOL_GLYPHS[activity] : undefined;
+        const symbol = glyph ? doc.getElementById(`dsw-icon-${failed ? "warning-outline" : glyph}-regular`) : undefined;
+        if (symbol !== currentSymbol) {
+            currentSymbol = symbol;
+            toolIcon.replaceChildren();
+            toolIcon.style.display = symbol ? "block" : "none";
+            if (symbol) {
+                // 文档级 <use> 不能跨 ShadowRoot 引用主题图集，只把当前图标带进组头。
+                const local = symbol.cloneNode(true);
+                local.id = "dsh-chat-ux-compact-glyph";
+                const use = doc.createElementNS(SVG_NS, "use");
+                use.setAttribute("href", "#" + local.id);
+                toolIcon.append(local, use);
+            }
+        }
+        const nextText = normalizeSingleLine((0, activity_1.activityLabel)(frame, !symbol));
+        thinking = kind === "thinking";
+        if (currentLineKey !== lineKey)
+            changeLine(nextText, lineKey, interval);
+        const countsChanged = counts.update(added, removed);
+        content.toggleAttribute(motion_styles_1.COMPACT_ATTRIBUTE.thinking, thinking || kind === "idle");
+        if (nextText === displayedText) {
+            if (countsChanged && !lineResizeObserver)
+                measureLine();
+            return;
+        }
+        const tail = (0, motion_text_1.appendedTail)(displayedText, nextText);
+        // 只保留一个文本节点。缓冲区让定长尾窗仍能平滑左移，超过上限就回收。
+        if (tail !== undefined && baseText.length + tail.length <= nextText.length + 80) {
+            baseText.appendData(tail);
+        }
+        else {
+            trimmed = thinking && tail !== undefined;
+            reset = !trimmed;
+            snapTrack();
+            baseText.data = nextText;
+        }
+        displayedText = nextText;
+        if (!lineResizeObserver)
+            measureLine();
+    };
+    if (typeof ResizeObserver === "function") {
+        lineResizeObserver = new ResizeObserver(measureLine);
+        lineResizeObserver.observe(line);
+        lineResizeObserver.observe(track);
+    }
+    else {
+        win.addEventListener("resize", measureLine);
+    }
+    doc.fonts?.addEventListener("loadingdone", measureLine);
+    const dispose = () => {
+        if (disposed)
+            return;
+        disposed = true;
+        scope.dispose();
+        releaseIcon();
+        lineResizeObserver?.disconnect();
+        win.removeEventListener("resize", measureLine);
+        doc.fonts?.removeEventListener("loadingdone", measureLine);
+        if (ghostTimer !== 0)
+            win.clearTimeout(ghostTimer);
+        if (snapTimer !== 0)
+            win.clearTimeout(snapTimer);
+        icon.remove();
+        toolIcon.remove();
+        line.remove();
+        counts.dispose();
+    };
+    return { update, dispose };
+}
+function normalizeSingleLine(text) {
+    return text
+        .replace(/[\r\n\t\f\v\u2028\u2029]+/g, " ")
+        .replace(/[\u0000-\u0008\u000e-\u001f]/g, "")
+        .trim();
+}
+const TOOL_GLYPHS = {
+    read: "browse-outline", readImage: "browse-outline", search: "search-outline",
+    edit: "edit-outline", write: "edit-outline", commands: "api-outline", code: "code-outline",
+    webSearch: "globe-outline", webFetch: "browse-outline", subagents: "agents-outline",
+    plan: "plan-outline", questions: "question-outline", tools: "sparkle",
+};
+const SVG_NS = "http://www.w3.org/2000/svg";
+    };
+
+    __registry["chat/compact/counts.js"] = function (module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.createCompactCounts = createCompactCounts;
+const jsx_runtime_1 = require("react/jsx-runtime");
+const client_1 = require("react-dom/client");
+const digit_reel_1 = require("../reel/digit-reel");
+const motion_styles_1 = require("./motion-styles");
+/** 只在有读数时挂载。正负号固定，增减量各自按位滚动，读屏由组头按钮统一提供。 */
+function createCompactCounts(container) {
+    let host;
+    let root;
+    let shownAdded;
+    let shownRemoved;
+    const dispose = () => {
+        root?.unmount();
+        host?.remove();
+        host = undefined;
+        root = undefined;
+    };
+    function update(nextAdded, nextRemoved) {
+        const added = normalizeCount(nextAdded);
+        const removed = normalizeCount(nextRemoved);
+        if (added === shownAdded && removed === shownRemoved)
+            return false;
+        shownAdded = added;
+        shownRemoved = removed;
+        if (added === undefined && removed === undefined) {
+            dispose();
+            return true;
+        }
+        if (!root) {
+            host = container.ownerDocument.createElement("span");
+            host.setAttribute(motion_styles_1.COMPACT_ATTRIBUTE.count, "");
+            container.appendChild(host);
+            root = (0, client_1.createRoot)(host);
+        }
+        root.render((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [added !== undefined && (0, jsx_runtime_1.jsx)("span", { [motion_styles_1.COMPACT_ATTRIBUTE.added]: "", children: (0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: `+${added}`, prefix: "+", suffix: "", rolling: true, diffPhase: "live", spoken: false }) }), removed !== undefined && (0, jsx_runtime_1.jsx)("span", { [motion_styles_1.COMPACT_ATTRIBUTE.removed]: "", children: (0, jsx_runtime_1.jsx)(digit_reel_1.DigitReel, { text: `-${removed}`, prefix: "-", suffix: "", rolling: true, diffPhase: "live", spoken: false }) })] }));
+        return true;
+    }
+    return { update, dispose };
+}
+function normalizeCount(value) {
+    if (value === undefined || !Number.isFinite(value))
+        return undefined;
+    return Math.max(0, Math.trunc(value));
+}
+    };
+
     __registry["chat/compact/motion-styles.js"] = function (module, exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.COMPACT_MOTION_CSS = exports.COMPACT_BURST_MS = exports.COMPACT_SNAP_MS = exports.COMPACT_GHOST_MS = exports.COMPACT_KEY_LEAVE_MS = exports.COMPACT_KEY_ENTER_MS = exports.COMPACT_LINE_TAIL_CLEARANCE_PX = exports.COMPACT_LINE_FADE_PX = exports.COMPACT_ATTRIBUTE = void 0;
+exports.COMPACT_MOTION_CSS = exports.COMPACT_COUNT_CSS = exports.COMPACT_BURST_MS = exports.COMPACT_SNAP_MS = exports.COMPACT_GHOST_MS = exports.COMPACT_KEY_LEAVE_MS = exports.COMPACT_KEY_ENTER_MS = exports.COMPACT_LINE_TAIL_CLEARANCE_PX = exports.COMPACT_LINE_FADE_PX = exports.COMPACT_ATTRIBUTE = void 0;
 /** 图集只移动两层，不逐帧绘制圆点，也不为每个点创建合成层。 */
 const whale_1 = require("./whale");
+const reel_styles_1 = require("../reel/reel-styles");
 exports.COMPACT_ATTRIBUTE = {
     icon: "data-chat-ux-compact-icon",
     line: "data-chat-ux-compact-line",
@@ -10625,6 +10864,47 @@ exports.COMPACT_GHOST_MS = 220;
 exports.COMPACT_SNAP_MS = 220;
 exports.COMPACT_BURST_MS = 180;
 const A = exports.COMPACT_ATTRIBUTE;
+// 组头在影子树中，文档的数字轮样式不会穿透。字号、行高和基线补偿同文件编辑行。
+exports.COMPACT_COUNT_CSS = reel_styles_1.REEL_CSS + `
+[${A.count}] {
+  position: relative;
+  top: 0.5px;
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 6px;
+  margin-inline-start: 8px;
+  white-space: nowrap;
+  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  font-variant-numeric: tabular-nums;
+}
+
+[${A.count}] > span,
+[${A.count}] .${reel_styles_1.REEL_TEXT_CLASS} {
+  display: flex;
+  align-items: baseline;
+  font-size: inherit;
+  --dsh-chat-ux-reel-cell: calc(24px + var(--dsh-content-font-delta, 0px));
+  --dsh-chat-ux-reel-rise: 4px;
+}
+
+[${A.count}] .${reel_styles_1.REEL_STATIC_CLASS} { margin-inline-end: 0.25em; }
+[${A.count}] .${reel_styles_1.REEL_CELL_CLASS} { will-change: auto; }
+
+/* 退场是静态快照，只随整行上滑，不重播数字轮，也不叠出上一位。 */
+[${A.ghost}] .${reel_styles_1.REEL_CELL_CLASS} { animation: none; }
+[${A.ghost}] .${reel_styles_1.REEL_WAS_CLASS} { display: none; }
+
+[${A.added}] {
+  color: var(--dsw-alias-file-diff-added-marker, #1f8a5b);
+}
+
+[${A.removed}] {
+  color: var(--dsw-alias-file-diff-deleted-marker, #c94141);
+}
+`;
 exports.COMPACT_MOTION_CSS = `
 /* 简洁组头的粒子鲸鱼图标与有界单行文字 */
 [${A.icon}] {
@@ -10720,9 +11000,10 @@ exports.COMPACT_MOTION_CSS = `
 }
 
 [${A.content}] {
-  display: block;
+  display: flex;
+  align-items: center;
   white-space: nowrap;
-  animation: dsh-chat-ux-compact-enter ${exports.COMPACT_KEY_ENTER_MS}ms cubic-bezier(0.22, 0.72, 0.24, 1) both;
+  animation: dsh-chat-ux-compact-enter var(--dsh-chat-ux-line-duration, ${exports.COMPACT_KEY_ENTER_MS}ms) var(--dsh-chat-ux-line-easing, cubic-bezier(0.22, 0.72, 0.24, 1)) both;
 }
 
 [${A.content}][${A.instant}] {
@@ -10733,31 +11014,13 @@ exports.COMPACT_MOTION_CSS = `
   position: absolute;
   top: 0;
   left: 0;
-  display: block;
+  display: flex;
+  align-items: center;
   width: max-content;
   max-width: none;
   white-space: nowrap;
   pointer-events: none;
-  animation: dsh-chat-ux-compact-leave ${exports.COMPACT_KEY_LEAVE_MS}ms cubic-bezier(0.22, 0.72, 0.24, 1) both;
-}
-
-[${A.count}] {
-  display: inline-flex;
-  flex: none;
-  align-items: baseline;
-  gap: 6px;
-  margin-inline-start: 8px;
-  white-space: nowrap;
-  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-variant-numeric: tabular-nums;
-}
-
-[${A.added}] {
-  color: var(--dsw-alias-file-diff-added-marker, #1f8a5b);
-}
-
-[${A.removed}] {
-  color: var(--dsw-alias-file-diff-deleted-marker, #c94141);
+  animation: dsh-chat-ux-compact-leave var(--dsh-chat-ux-line-duration, ${exports.COMPACT_KEY_LEAVE_MS}ms) var(--dsh-chat-ux-line-easing, cubic-bezier(0.22, 0.72, 0.24, 1)) both;
 }
 
 @keyframes dsh-chat-ux-compact-enter {
@@ -11010,41 +11273,29 @@ function planTurnSections(rows, readInfo) {
         }
         const info = readInfo(control, replies, index);
         const answer = info.answerKey === undefined ? replies.at(-1) : info.answerKey;
-        let finalAnswerStarted = false;
-        if (control.empty && answer) {
-            const lastStart = starts.at(-1) ?? index + 1;
-            for (let i = end - 1; i >= lastStart; i--) {
-                if (rows[i]?.nodeKey !== answer || rows[i]?.kind !== "assistant-step")
-                    continue;
-                finalAnswerStarted = !rows.slice(i + 1, end).some(row => !row.onlyThinking);
-                break;
-            }
-        }
         for (const [part, start] of starts.entries()) {
             const last = part === starts.length - 1;
             const live = control.empty && last;
-            const openSegment = control.empty && !last && !finalAnswerStarted;
+            const openSegment = control.empty && !last;
             let limit = last ? end : (starts[part + 1] ?? end) - 1;
-            let answerOutside = false;
+            // 正文之后的新思考组本身不可见，但仍然负责更新组头。
+            const group = rows[limit - 1]?.groupKey;
             if (last && answer) {
                 for (let i = limit - 1; i >= start; i--) {
                     if (rows[i]?.nodeKey !== answer || rows[i]?.kind !== "assistant-step")
                         continue;
-                    // 运行中的阶段正文后面还能接着工具行；只有它确实是最后一段可见内容时，
-                    // 才当作最终正文提前移出。随后工具行到来会触发重排，把它收回过程段。
+                    // 末段正文先在外面流式展示，不据此判定轮次结束。后续工具出现时再并入同一过程区。
                     if (live && rows.slice(i + 1, limit).some(row => !row.onlyThinking))
                         break;
                     limit = i;
-                    answerOutside = live;
                     break;
                 }
             }
-            const hasVisibleProcess = rows.slice(start, limit).some(row => !row.onlyThinking);
-            if ((!live || answerOutside) && !hasVisibleProcess)
+            if (!live && !rows.slice(start, limit).some(row => !row.onlyThinking))
                 continue;
             sections.push({
                 control: index, start, end: limit, live, info,
-                ...(answerOutside ? { answerOutside: true } : {}),
+                ...(live ? { activityKey: group || rows[limit - 1]?.groupKey || "" } : {}),
                 ...(openSegment ? { openSegment: true } : {}),
             });
         }

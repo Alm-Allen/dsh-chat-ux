@@ -44,6 +44,29 @@ test("共享队列按阶段与优先级执行，同帧去重，续播留到下�
     assert.equal(frameCallbackMap.size, 0)
 })
 
+test("气泡起飞只延后装饰，保留交互、布局、去重和取消", t => {
+    const {scheduler, frameCallbackMap, advance} = setup(t)
+    const decoration = scheduler.createScope("count", "decoration")
+    const cancelled = scheduler.createScope("pie", "decoration")
+    const calls = []
+    const paint = () => calls.push("paint")
+    const start = performance.now()
+    scheduler.deferDecorations(80)
+    assert.equal(frameCallbackMap.size, 0)
+    decoration.schedule(paint)
+    cancelled.schedule(() => calls.push("cancelled"))
+    scheduler.createScope("flight", "interaction").schedule(() => calls.push("flight"))
+    scheduler.createScope("follow", "layout").schedule(() => calls.push("follow"))
+    advance(start + 16)
+    decoration.schedule(paint)
+    cancelled.dispose()
+    advance(start + 64)
+    assert.deepEqual(calls, ["flight", "follow"])
+    advance(performance.now() + 81)
+    assert.deepEqual(calls, ["flight", "follow", "paint"])
+    assert.equal(frameCallbackMap.size, 0)
+})
+
 test("卸载能取消同帧尚未执行的任务，也能取消最后一个浏览器帧", t => {
     const {scheduler, frameCallbackMap, advance} = setup(t)
     const first = scheduler.createScope("input", "interaction")

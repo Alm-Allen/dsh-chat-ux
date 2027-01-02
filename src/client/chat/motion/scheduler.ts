@@ -14,6 +14,12 @@ export function createMotionScheduler() {
     let previousFrameTime: number | null = null
     let slowFrameCount = 0
     let recoverAtTime = 0
+    let deferUntil = 0
+
+    // 只延后装饰帧，保留队列去重和卸载取消；没有任务时不为倒计时单独排帧。
+    const deferDecorations = (duration: number): void => {
+        deferUntil = Math.max(deferUntil, performance.now() + duration)
+    }
 
     const flushFrame = (time: number): void => {
         frameHandle = null
@@ -29,6 +35,7 @@ export function createMotionScheduler() {
             overloaded: time < recoverAtTime,
         }
         for (const job of jobList) {
+            if (job.priority === "decoration" && time < deferUntil) continue
             if (!pendingJobSet.delete(job)) continue
             job.jobByRunMap.delete(job.run)
             try {
@@ -40,6 +47,8 @@ export function createMotionScheduler() {
         if (pendingJobSet.size === 0) {
             previousFrameTime = null
             slowFrameCount = 0
+        } else if (frameHandle === null) {
+            frameHandle = requestAnimationFrame(flushFrame)
         }
     }
 
@@ -70,7 +79,7 @@ export function createMotionScheduler() {
     }
     // CSS 动画只在新数字进场时读取压力状态，不为它们单独排帧
     const overloaded = (): boolean => performance.now() < recoverAtTime
-    return {createScope, overloaded}
+    return {createScope, deferDecorations, overloaded}
 }
 
 // 连续多少个慢帧开始降级，以及降级后保持多久

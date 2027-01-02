@@ -22,6 +22,8 @@ test("简洁档样式全部限定在 html 标记下，并隐藏原生重复内�
     assert.ok(COMPACT_SECTION_CSS.includes(COMPACT_HEAD_ATTRIBUTE))
     assert.ok(COMPACT_SECTION_CSS.includes(COMPACT_MOTION_ATTRIBUTE))
     assert.ok(COMPACT_SECTION_CSS.includes(COMPACT_TIMER_ATTRIBUTE))
+    assert.ok(COMPACT_SECTION_CSS.includes(`[${COMPACT_HEAD_ATTRIBUTE}][aria-expanded="true"]::after`))
+    assert.ok(!COMPACT_SECTION_CSS.includes(":not(:hover)"))
     const withoutComments = COMPACT_SHELL_CSS.replace(/\/\*[\s\S]*?\*\//g, "")
     for (const block of withoutComments.split("}")) {
         const brace = block.indexOf("{")

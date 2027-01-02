@@ -115,7 +115,7 @@ const lineCountMap = new WeakMap<object, Map<string, { length: number, lines: nu
 // 内容字段已收到的行数，按 dsh 自己的口径：末尾那个换行是行终止符、不算新的一行，正文为空是零行
 // 流式期每一批都要问一次，所以记住上一次数到哪、数出多少行，只扫新来的后缀；视图被换成新的一份
 // （字段收尾，或 settle 用权威文本替换）时记忆自然落空，整段重数一次
-function streamedLineCount(view: FileArgs | undefined, key: string): number {
+export function streamedLineCount(view: FileArgs | undefined, key: string): number {
     if (view === undefined) return 0
     let memory = lineCountMap.get(view)
     if (memory === undefined) {

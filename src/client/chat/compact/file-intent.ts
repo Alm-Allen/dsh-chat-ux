@@ -1,5 +1,5 @@
 import type {diffTotals} from "@deepseek-ai/dsh-client-ui-primitives"
-import {argumentPath, intendedHunks, parseArgs, streamedHunks, streamedTotals, type FileArgs} from "../file-mutation/file-input"
+import {argumentPath, intendedHunks, parseArgs, streamedHunks, streamedLineCount, streamedTotals, type FileArgs} from "../file-mutation/file-input"
 import {patchHunks, readPatch} from "../file-mutation/patch-preview"
 
 export const MAX_INTENT_LENGTH = 65536
@@ -127,6 +127,12 @@ export function readFileIntent(code: string): FileIntent | null {
         take(/;\s*/y)
     }
     return intent
+}
+
+// 只在 code 参数还在书写时累计脚本行数。参数封口后即使仍在生成说明，也不再显示。
+export function readCodeLines(block: Record<string, unknown>): number {
+    if (block.phase !== "preparing" || !isFileArgs(block.args) || block.args.complete("code")) return 0
+    return streamedLineCount(block.args, "code")
 }
 
 /** 直接调用和程序子调用走相同的参数视图，不依赖文件变更行是否已展开。 */

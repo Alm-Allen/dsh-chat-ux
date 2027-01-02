@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import "./compact-source.mjs"
 
-const {watchActivity, readTurnInfo} = await import("../src/client/chat/compact/activity.ts")
+const {activityLabel, watchActivity, readTurnInfo} = await import("../src/client/chat/compact/activity.ts")
 const {readFileIntent} = await import("../src/client/chat/compact/file-intent.ts")
 
 function createSource(initial) {
@@ -91,9 +91,9 @@ function startWatcher(slots, options = {}) {
         options.groupKey ?? "group:1",
         options.chinese ?? true,
         options.liveDiff ?? (() => true),
-        frame => {
+        (frame, batch) => {
             frames.push(frame)
-            options.onEmit?.(frame, frames)
+            options.onEmit?.(frame, frames, batch)
         },
         options.countDiff,
     )
@@ -282,7 +282,8 @@ test("工具压过思考，真实最新子调用优先，切换调用更换 line
     const {latest, stop} = startWatcher(slots)
     let frame = latest()
     assert.equal(frame.kind, "tool")
-    assert.equal(frame.text, "正在运行命令 · npm test")
+    assert.equal(frame.text, "npm test")
+    assert.equal(frame.icon, "commands")
     assert.equal(frame.onlyThinking, false)
     assert.equal(frame.startTime, 1000)
     const firstKey = frame.lineKey
@@ -290,7 +291,7 @@ test("工具压过思考，真实最新子调用优先，切换调用更换 line
     const updatedArgs = makeArgs({command: "npm test --watch"}, {preparing: false}).args
     toolSource.set(toolNode("t1", root([child(updatedArgs)]), {start: 1000}))
     frame = latest()
-    assert.equal(frame.text, "正在运行命令 · npm test --watch")
+    assert.equal(frame.text, "npm test --watch")
     assert.equal(frame.lineKey, firstKey)
 
     const readArgs = makeArgs({file_path: "src/a.ts"}, {preparing: false}).args
@@ -298,8 +299,10 @@ test("工具压过思考，真实最新子调用优先，切换调用更换 line
     toolSource.set(toolNode("t1", root([child(updatedArgs), readChild]), {start: 1000}))
     frame = latest()
     assert.equal(frame.kind, "tool")
-    assert.equal(frame.text, "正在读取文件 · src/a.ts")
+    assert.equal(frame.text, "src/a.ts")
+    assert.equal(frame.icon, "read")
     assert.notEqual(frame.lineKey, firstKey)
+    assert.equal(frame.added, undefined)
     const switchedKey = frame.lineKey
 
     const settled = {
@@ -308,9 +311,44 @@ test("工具压过思考，真实最新子调用优先，切换调用更换 line
     toolSource.set(toolNode("t1", root([settled]), {start: 1000}))
     frame = latest()
     assert.equal(frame.kind, "tool")
-    assert.equal(frame.text, "正在运行代码 · 整体说明")
+    assert.equal(frame.text, "整体说明")
+    assert.equal(activityLabel(frame, true), "run_code · 整体说明")
+    assert.deepEqual([frame.added, frame.removed], [undefined, undefined])
     assert.notEqual(frame.lineKey, switchedKey)
 
+    stop()
+})
+
+test("run_code 只在书写时逐行更新，末尾换行不多计，代码封口或开始执行就清掉", () => {
+    const slots = createSlots()
+    const groupSource = createSource(groupSnapshot([toolMember("t1")]))
+    const {args, state} = makeArgs({code: ""})
+    const root = () => toolNode("t1", runningRoot("run_code", args, {phase: state.preparing ? "preparing" : "start"}))
+    const source = createSource(root())
+    connectFlow(slots, {groupSource, nodeSources: new Map([["t1", source]])})
+    const {latest, stop} = startWatcher(slots)
+    const key = latest().lineKey
+    assert.equal(activityLabel(latest(), false), "run_code")
+    assert.equal(latest().added, undefined)
+    state.values.code = "const a = 1\n"
+    source.set(root())
+    assert.equal(activityLabel(latest(), true), "run_code")
+    assert.deepEqual([latest().added, latest().removed], [1, undefined])
+    state.values.code += "\n// " + "x".repeat(66000) + "\ninspect(a)\n"
+    source.set(root())
+    assert.equal(latest().added, 4)
+    state.values.description = "检查结果"
+    source.set(root())
+    assert.equal(latest().added, 4)
+    args.complete = key => key === "code"
+    source.set(root())
+    assert.equal(latest().added, undefined)
+    assert.equal(latest().lineKey, key)
+    state.preparing = false
+    source.set(root())
+    assert.equal(activityLabel(latest(), false), "检查结果")
+    assert.deepEqual([latest().added, latest().removed], [undefined, undefined])
+    assert.equal(latest().lineKey, key)
     stop()
 })
 
@@ -335,8 +373,8 @@ test("run_code 生成时的文件预告、实时计数与派发后的正文切�
     assert.notEqual(intent, null)
     let frame = latest()
     assert.equal(frame.kind, "file")
-    assert.ok(frame.text.startsWith("正在写入"))
-    assert.ok(frame.text.includes("src/demo.ts"))
+    assert.equal(frame.icon, "write")
+    assert.equal(frame.text, "更新演示文件")
     assert.ok(!frame.text.includes("预计"))
     assert.equal(frame.added, intent.added)
     assert.equal(frame.removed, intent.removed)
@@ -352,7 +390,7 @@ test("run_code 生成时的文件预告、实时计数与派发后的正文切�
     frame = latest()
     assert.equal(frame.kind, "file")
     assert.equal(frame.lineKey, fileKey)
-    assert.ok(frame.text.includes("src/demo.ts"))
+    assert.equal(frame.text, "更新演示文件")
     assert.equal(frame.added, grownIntent.added)
     assert.equal(frame.removed, grownIntent.removed)
 
@@ -362,7 +400,7 @@ test("run_code 生成时的文件预告、实时计数与派发后的正文切�
     frame = latest()
     assert.equal(frame.kind, "file")
     assert.equal(frame.lineKey, fileKey)
-    assert.ok(frame.text.includes("src/demo.ts"))
+    assert.equal(frame.text, "更新演示文件")
     assert.equal(frame.added, undefined)
     assert.equal(frame.removed, undefined)
 
@@ -371,9 +409,10 @@ test("run_code 生成时的文件预告、实时计数与派发后的正文切�
     toolSource.set(toolNode("t1", root("preparing"), {start: 4500}))
     frame = latest()
     assert.equal(frame.kind, "tool")
-    assert.equal(frame.text, "正在运行代码 · 更新演示文件")
+    assert.equal(frame.text, "更新演示文件")
     assert.ok(!frame.text.includes("正在写入"))
     assert.notEqual(frame.lineKey, fileKey)
+    assert.equal(frame.added, 1)
     const toolKey = frame.lineKey
 
     state.preparing = false
@@ -381,7 +420,7 @@ test("run_code 生成时的文件预告、实时计数与派发后的正文切�
     toolSource.set(toolNode("t1", root("start"), {start: 4500}))
     frame = latest()
     assert.equal(frame.kind, "tool")
-    assert.equal(frame.text, "正在运行代码 · 更新演示文件")
+    assert.equal(frame.text, "更新演示文件")
     assert.ok(!frame.text.includes("正在写入"))
     assert.equal(frame.added, undefined)
     assert.equal(frame.removed, undefined)
@@ -408,7 +447,7 @@ test("直接编辑分批显示增删行，派发后用宿主差异统计扣除�
         },
     })
     const key = latest().lineKey
-    assert.equal(latest().text, "正在编辑 a.ts")
+    assert.equal(latest().text, "a.ts")
     assert.deepEqual([latest().added, latest().removed], [0, 2])
     state.values.new_string = "shared\nnew\nextra"
     source.set(edit("preparing"))
@@ -448,14 +487,14 @@ test("程序行未展开时，真实子调用仍按文件参数显示行数，�
     const input = ["*** Begin Patch", "*** Update File: b.ts", "@@", "-before", "+after",
         "*** Add File: c.ts", "+line", "*** End Patch"].join("\n")
     source.set(nested("apply_patch", {input}))
-    assert.equal(latest().text, "正在修改 b.ts · c.ts")
+    assert.equal(latest().text, "b.ts · c.ts")
     assert.deepEqual([latest().added, latest().removed], [2, 1])
     assert.deepEqual(calls[1], [
         {path: "b.ts", oldText: "before\n", newText: "after\n"},
         {path: "c.ts", oldText: null, newText: "line\n"},
     ])
     source.set(nested("edit", {file_path: "d.ts", old_string: "a", new_string: "b", replace_all: true}))
-    assert.equal(latest().text, "正在编辑 d.ts")
+    assert.equal(latest().text, "d.ts")
     assert.equal(calls.length, 2)
     assert.deepEqual([latest().added, latest().removed], [undefined, undefined])
     source.set(nested("bash", {}))
@@ -471,15 +510,15 @@ test("准备态内容先于路径也能显示行数，补丁只读已确认的�
     const source = createSource(preparing("write", makeArgs({content: "a\nb\n"}).args))
     connectFlow(slots, {groupSource, nodeSources: new Map([["t1", source]])})
     const {latest, stop} = startWatcher(slots)
-    assert.equal(latest().text, "正在写入文件")
+    assert.equal(latest().text, "write")
     assert.deepEqual([latest().added, latest().removed], [2, 0])
     const {state, args} = makeArgs({input: "*** Begin Patch\n*** Update File: a."})
     source.set(preparing("apply_patch", args))
-    assert.equal(latest().text, "正在编辑文件")
+    assert.equal(latest().text, "apply_patch")
     assert.equal(latest().added, undefined)
     state.values.input += "ts\n@@\n-old\n+new"
     source.set(preparing("apply_patch", args))
-    assert.equal(latest().text, "正在修改 a.ts")
+    assert.equal(latest().text, "a.ts")
     assert.deepEqual([latest().added, latest().removed], [1, 1])
     stop()
 })
@@ -620,7 +659,7 @@ test("新成员先订阅再读取，移除成员注销旧源，dispose 释放全
     const t2Events = events.filter(event => event.endsWith(":t2"))
     assert.equal(t2Events[0], "subscribe:t2")
     assert.ok(t2Events.indexOf("subscribe:t2") < t2Events.indexOf("get:t2"))
-    assert.equal(frames.at(-1).text, "正在运行命令 · ls")
+    assert.equal(frames.at(-1).text, "ls")
 
     events.length = 0
     groupSource.set(groupSnapshot([toolMember("t2")]))
@@ -708,14 +747,51 @@ test("源抛错与订阅失败不向外抛，仍用可读快照降级", () => {
     brokenStop()
 })
 
-test("工具状态使用中英文进行时文案，未知工具闭合后回退显示名称", () => {
+test("并行子调用中，等待用户回答优先于后派发的普通工具", () => {
+    const slots = createSlots()
+    const groupSource = createSource(groupSnapshot([toolMember("t")]))
+    const question = runningRoot("ask_user_question", makeArgs({questions: [{question: "继续吗？"}]}).args, {callId: "q"})
+    const read = runningRoot("read", makeArgs({file_path: "main.ts"}).args, {callId: "r", time: 5000})
+    const root = runningRoot("run_code", undefined, {subCalls: [question, read]})
+    const source = createSource(toolNode("t", root))
+    connectFlow(slots, {groupSource, nodeSources: new Map([["t", source]])})
+    const {latest, stop} = startWatcher(slots)
+    assert.equal(latest().icon, "questions")
+    assert.equal(latest().text, "继续吗？")
+    stop()
+})
+
+test("仅补播本组新派发的子调用，保留同帧结束和最后一次关闭快照，重复发布不重播", () => {
+    const slots = createSlots()
+    const groupSource = createSource(groupSnapshot([toolMember("t")]))
+    const item = i => ({kind: "tool-result", callId: String(i), name: "read", time: 1000 + i,
+        args: makeArgs({file_path: i + ".ts"}, {preparing: false}).args, subCalls: []})
+    const root = subCalls => runningRoot("run_code", makeArgs({title: "标题", description: "批量读取"}).args, {subCalls})
+    const source = createSource(toolNode("t", root([item(0)])))
+    connectFlow(slots, {groupSource, nodeSources: new Map([["t", source]])})
+    const fresh = []
+    const {latest, stop} = startWatcher(slots, {onEmit: (_, __, batch) => fresh.push(...batch)})
+    assert.equal(latest().text, "批量读取")
+    assert.equal(fresh.length, 0)
+    const all = Array.from({length: 101}, (_, i) => item(i))
+    source.set(toolNode("t", root(all)))
+    source.set(toolNode("t", root(all)))
+    assert.deepEqual(fresh.map(entry => entry.text), all.slice(1).map(entry => entry.callId + ".ts"))
+    source.value = toolNode("t", {...root([...all, item(101)]), kind: "tool-result"})
+    groupSource.set(groupSnapshot([toolMember("t")], {closed: true}))
+    assert.equal(latest().kind, "closed")
+    assert.equal(fresh.at(-1).text, "101.ts")
+    stop()
+})
+
+test("工具描述不加进行时前缀，缺少详情时使用工具名", () => {
     const slots = createSlots()
     const groupSource = createSource(groupSnapshot([toolMember("t1")]))
     const args = makeArgs({}, {preparing: false}).args
     const nodeSources = new Map([["t1", createSource(toolNode("t1", runningRoot("my_tool", args, {callId: "c1"})))]])
     connectFlow(slots, {groupSource, nodeSources})
     const {latest, stop} = startWatcher(slots)
-    assert.equal(latest().text, "正在调用工具 · my_tool")
+    assert.equal(latest().text, "my_tool")
     stop()
 
     const englishSlots = createSlots()
@@ -724,6 +800,6 @@ test("工具状态使用中英文进行时文案，未知工具闭合后回退�
     const englishNodes = new Map([["t1", createSource(toolNode("t1", runningRoot("bash", englishArgs, {callId: "c2"})))]])
     connectFlow(englishSlots, {groupSource: englishGroup, nodeSources: englishNodes})
     const english = startWatcher(englishSlots, {chinese: false})
-    assert.equal(english.latest().text, "Running commands · ls")
+    assert.equal(english.latest().text, "ls")
     english.stop()
 })

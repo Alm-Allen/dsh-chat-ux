@@ -1,6 +1,56 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {isComposerSubmitButton, isComposerSubmitEnter} from "../src/client/chat/send-flight/submit-gesture.ts"
+import {FLIGHT_MS, mountSlab, morphProgress, riseProgress, timeAtRise} from "../src/client/chat/send-flight/send-morph.ts"
+
+test("单行短消息直接起飞，不挂离屏排字探针，形变结束后只有位移继续采样", t => {
+    const animations = []
+    const element = () => ({
+        style: {setProperty() {}},
+        setAttribute() {},
+        appendChild(child) { this.firstElementChild ??= child },
+        animate(frames, options) {
+            animations.push({frames, options})
+            return {currentTime: 0, finished: Promise.resolve()}
+        },
+    })
+    const body = element()
+    globalThis.document = {body, createElement: element}
+    globalThis.getComputedStyle = () => ({
+        paddingLeft: "16px", paddingRight: "16px", paddingTop: "10px", paddingBottom: "10px",
+        lineHeight: "22px", borderTopLeftRadius: "16px", getPropertyValue: () => "",
+    })
+    t.after(() => {
+        delete globalThis.document
+        delete globalThis.getComputedStyle
+    })
+    const box = {left: 0, top: 400, width: 600, height: 100}
+    const text = {left: 14, right: 14, top: 14, lineHeight: 24}
+    const draft = mountSlab({box, text, radius: 18, border: "", shadow: ""}, box)
+    const bubble = {clientLeft: 0, clientTop: 0, childNodes: []}
+    const morph = draft.launch(bubble, {left: 500, top: 50, width: 100, height: 42})
+    assert.equal(morph.progress(), 0)
+    const [travel, ...shape] = animations
+    assert.equal(travel.options.duration, FLIGHT_MS)
+    assert.equal(travel.frames.at(-1).offset, 1)
+    assert.ok(shape.length > 0)
+    for (const {frames} of shape) {
+        assert.equal(frames.at(-2).offset, 0.45)
+        assert.equal(frames.at(-1).offset, 1)
+    }
+})
+
+test("原版弧线先横向收拢再上升，横移结束时仍保留纵向行程", () => {
+    assert.equal(FLIGHT_MS, 350)
+    assert.equal(morphProgress(0), 0)
+    assert.equal(riseProgress(0.15), 0)
+    assert.ok(morphProgress(0.15) > 0.67 && morphProgress(0.15) < 0.7)
+    assert.ok(riseProgress(0.2) > 0 && riseProgress(0.2) < 0.1)
+    assert.equal(morphProgress(0.45), 1)
+    assert.ok(riseProgress(0.45) > 0.65 && riseProgress(0.45) < 0.9)
+    assert.ok(Math.abs(riseProgress(timeAtRise(0.5)) - 0.5) < 0.00001)
+    assert.ok(Math.abs(riseProgress(1) - 1) < 0.005)
+})
 
 const key = (overrides = {}) => ({
     key: "Enter",

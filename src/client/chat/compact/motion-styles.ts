@@ -1,5 +1,6 @@
 /** 图集只移动两层，不逐帧绘制圆点，也不为每个点创建合成层。 */
 import {whale} from "./whale"
+import {REEL_CELL_CLASS, REEL_CSS, REEL_STATIC_CLASS, REEL_TEXT_CLASS, REEL_WAS_CLASS} from "../reel/reel-styles"
 
 export const COMPACT_ATTRIBUTE = {
     icon: "data-chat-ux-compact-icon",
@@ -29,6 +30,48 @@ export const COMPACT_SNAP_MS = 220;
 export const COMPACT_BURST_MS = 180;
 
 const A = COMPACT_ATTRIBUTE;
+
+// 组头在影子树中，文档的数字轮样式不会穿透。字号、行高和基线补偿同文件编辑行。
+export const COMPACT_COUNT_CSS = REEL_CSS + `
+[${A.count}] {
+  position: relative;
+  top: 0.5px;
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 6px;
+  margin-inline-start: 8px;
+  white-space: nowrap;
+  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  font-variant-numeric: tabular-nums;
+}
+
+[${A.count}] > span,
+[${A.count}] .${REEL_TEXT_CLASS} {
+  display: flex;
+  align-items: baseline;
+  font-size: inherit;
+  --dsh-chat-ux-reel-cell: calc(24px + var(--dsh-content-font-delta, 0px));
+  --dsh-chat-ux-reel-rise: 4px;
+}
+
+[${A.count}] .${REEL_STATIC_CLASS} { margin-inline-end: 0.25em; }
+[${A.count}] .${REEL_CELL_CLASS} { will-change: auto; }
+
+/* 退场是静态快照，只随整行上滑，不重播数字轮，也不叠出上一位。 */
+[${A.ghost}] .${REEL_CELL_CLASS} { animation: none; }
+[${A.ghost}] .${REEL_WAS_CLASS} { display: none; }
+
+[${A.added}] {
+  color: var(--dsw-alias-file-diff-added-marker, #1f8a5b);
+}
+
+[${A.removed}] {
+  color: var(--dsw-alias-file-diff-deleted-marker, #c94141);
+}
+`
 
 export const COMPACT_MOTION_CSS = `
 /* 简洁组头的粒子鲸鱼图标与有界单行文字 */
@@ -125,9 +168,10 @@ export const COMPACT_MOTION_CSS = `
 }
 
 [${A.content}] {
-  display: block;
+  display: flex;
+  align-items: center;
   white-space: nowrap;
-  animation: dsh-chat-ux-compact-enter ${COMPACT_KEY_ENTER_MS}ms cubic-bezier(0.22, 0.72, 0.24, 1) both;
+  animation: dsh-chat-ux-compact-enter var(--dsh-chat-ux-line-duration, ${COMPACT_KEY_ENTER_MS}ms) var(--dsh-chat-ux-line-easing, cubic-bezier(0.22, 0.72, 0.24, 1)) both;
 }
 
 [${A.content}][${A.instant}] {
@@ -138,31 +182,13 @@ export const COMPACT_MOTION_CSS = `
   position: absolute;
   top: 0;
   left: 0;
-  display: block;
+  display: flex;
+  align-items: center;
   width: max-content;
   max-width: none;
   white-space: nowrap;
   pointer-events: none;
-  animation: dsh-chat-ux-compact-leave ${COMPACT_KEY_LEAVE_MS}ms cubic-bezier(0.22, 0.72, 0.24, 1) both;
-}
-
-[${A.count}] {
-  display: inline-flex;
-  flex: none;
-  align-items: baseline;
-  gap: 6px;
-  margin-inline-start: 8px;
-  white-space: nowrap;
-  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-variant-numeric: tabular-nums;
-}
-
-[${A.added}] {
-  color: var(--dsw-alias-file-diff-added-marker, #1f8a5b);
-}
-
-[${A.removed}] {
-  color: var(--dsw-alias-file-diff-deleted-marker, #c94141);
+  animation: dsh-chat-ux-compact-leave var(--dsh-chat-ux-line-duration, ${COMPACT_KEY_LEAVE_MS}ms) var(--dsh-chat-ux-line-easing, cubic-bezier(0.22, 0.72, 0.24, 1)) both;
 }
 
 @keyframes dsh-chat-ux-compact-enter {

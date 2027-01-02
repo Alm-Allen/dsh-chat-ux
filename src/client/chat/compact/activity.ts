@@ -1,16 +1,24 @@
 import type {diffTotals} from "@deepseek-ai/dsh-client-ui-primitives"
 import type {NativeSlots} from "../native-entry"
-import {MAX_INTENT_LENGTH, readFileCall, readFileIntent, type FileIntent} from "./file-intent"
+import {MAX_INTENT_LENGTH, readCodeLines, readFileCall, readFileIntent, type FileIntent} from "./file-intent"
 import type {TurnInfo} from "./turn-plan"
 
 export interface ActivityFrame {
     kind: "thinking" | "tool" | "file" | "idle" | "closed"
     text: string
     lineKey: string
+    icon?: ToolActivity
+    tool?: string
+    failed?: boolean
     startTime?: number
     added?: number
     removed?: number
     onlyThinking: boolean
+}
+
+export function activityLabel(frame: ActivityFrame, includeTool: boolean): string {
+    const tool = includeTool && frame.tool && frame.tool !== frame.text ? frame.tool + " · " : ""
+    return tool + frame.text
 }
 
 const FLOW_SLOT = "conversation.chat.flow"
@@ -53,8 +61,9 @@ export function watchActivity(
     groupKey: string,
     chinese: boolean,
     liveDiff: () => boolean,
-    emit: (frame: ActivityFrame) => void,
+    emit: (frame: ActivityFrame, batch: ActivityFrame[]) => void,
     countDiff: typeof diffTotals,
+    includeInitialCalls = false,
 ): () => void {
     let disposed = false
     let busy = false
@@ -70,9 +79,9 @@ export function watchActivity(
     let members: NativeMember[] = []
     let cachedTurn: number | undefined
     let cachedStartTime: number | undefined
-    let lineSignature = ""
-    let lineSequence = 0
-    let lineKey = ""
+    const seenCalls = new Set<string>()
+    const settledBlocks = new WeakSet<object>()
+    let baseline = false
     let lastFrame: ActivityFrame | undefined
 
     function fallbackDraft(): FrameDraft {
@@ -87,15 +96,10 @@ export function watchActivity(
     }
 
     function finalizeDraft(draft: FrameDraft): ActivityFrame {
-        if (draft.signature !== lineSignature) {
-            lineSignature = draft.signature
-            lineSequence += 1
-            lineKey = groupKey + ":" + lineSequence
-        }
         const frame: ActivityFrame = {
             kind: draft.kind,
             text: draft.text,
-            lineKey,
+            lineKey: groupKey + ":" + draft.signature,
             onlyThinking: draft.onlyThinking,
         }
         if (draft.startTime !== undefined) frame.startTime = draft.startTime
@@ -215,7 +219,7 @@ export function watchActivity(
         }
     }
 
-    function readFrame(): ActivityFrame {
+    function readFrame(batch: ActivityFrame[]): ActivityFrame {
         if (!keyedHooks) syncFlowEntry()
         if (groupSource === undefined) subscribeGroupSource()
         const groupValue = groupSource === undefined ? undefined : readSnapshot(groupSource)
@@ -238,7 +242,12 @@ export function watchActivity(
             members = readMembers(group)
         }
         if (!closed && (changed || nodeSubscriptions.size !== members.length)) syncNodeSubscriptions(members)
-        if (closed && cachedStartTime === undefined && members[0]) {
+        if (closed && (baseline || includeInitialCalls) && lastFrame?.kind !== "closed") {
+            for (const member of members) {
+                const source = nodeSubscriptions.get(member.key)?.source ?? resolveSource("chatNode", member.key)
+                if (source) readNode(member.key, source)
+            }
+        } else if (closed && cachedStartTime === undefined && members[0]) {
             const key = members[0].key
             const source = resolveSource("chatNode", key)
             if (source) readNode(key, source)
@@ -246,6 +255,23 @@ export function watchActivity(
         cachedStartTime ??= readTurnStartTime(members, nodes)
         const startTime = cachedStartTime
         const onlyThinking = computeOnlyThinking(members, nodes)
+        // 同一帧内派发并结束的子调用也留在 subCalls 中。切入已有会话时只记基线，不补播历史。
+        const fresh: {block: Record<string, unknown>; memberKey: string}[] = []
+        const latest = findLatestRunningTool(members, nodes, settledBlocks, (block, memberKey) => {
+            const id = stringValue(block.callId)
+            if (!id) return
+            const key = JSON.stringify([memberKey, id, block.isError === true])
+            if (seenCalls.has(key)) return
+            seenCalls.add(key)
+            if (baseline || includeInitialCalls) fresh.push({block, memberKey})
+        })
+        baseline = true
+        let running: ActivityFrame | undefined
+        for (const {block, memberKey} of fresh) {
+            const item = toolFrame(block, memberKey, onlyThinking)
+            batch.push(item)
+            if (latest?.block === block) running = item
+        }
         if (closed) {
             disposeNodeSubscriptions()
             return finalizeDraft({
@@ -257,43 +283,7 @@ export function watchActivity(
             })
         }
 
-        const runningTool = findLatestRunningTool(members, nodes)
-        if (runningTool !== undefined) {
-            const block = runningTool.block
-            const name = normalizeInline(stringValue(block.name))
-            const callId = stringValue(block.callId)
-            const args = recordOf(block.args)
-            const preparing = block.phase === "preparing"
-            if (name === "write" || name === "edit" || name === "apply_patch") {
-                const intent = readFileCall(name, block, !preparing || liveDiffOn(liveDiff), countDiff)
-                return finalizeDraft(buildFileDraft(intent, callId || runningTool.memberKey, onlyThinking, startTime))
-            }
-            if (name === "run_code" && preparing) {
-                const code = args && argTextPrefix(args, "code", MAX_INTENT_LENGTH + 1)
-                const intent = code ? readFileIntent(code) : null
-                if (intent) {
-                    const preview = liveDiffOn(liveDiff) ? intent : {tool: intent.tool, path: intent.path}
-                    return finalizeDraft(buildFileDraft(preview, callId || runningTool.memberKey, onlyThinking, startTime))
-                }
-            }
-            const activity = toolActivity(name)
-            let detail = readToolDetail(args)
-            if (detail === "" && activity === "tools" && name !== "" && args !== undefined && argClosed(args)) {
-                detail = boundHead(name, MAX_TEXT_UNITS)
-            }
-            const label = toolLabel(activity, chinese)
-            const text = boundHead(detail === "" ? label : label + " · " + detail, MAX_TEXT_UNITS)
-            const identity = callId !== ""
-                ? callId
-                : runningTool.memberKey + ":" + name + ":" + (numberValue(block.time) ?? 0)
-            return finalizeDraft({
-                kind: "tool",
-                text,
-                signature: JSON.stringify(["tool", identity, name]),
-                onlyThinking,
-                ...(startTime === undefined ? {} : {startTime}),
-            })
-        }
+        if (latest) return running ?? toolFrame(latest.block, latest.memberKey, onlyThinking)
 
         const reasoning = findLatestLiveReasoning(members, nodes)
         if (reasoning !== undefined) {
@@ -324,23 +314,40 @@ export function watchActivity(
         })
     }
 
-    function buildFileDraft(
-        intent: FileIntent,
-        identity: string,
-        onlyThinking: boolean,
-        startTime: number | undefined,
-    ): FrameDraft {
-        const {tool, added, removed} = intent
-        const path = normalizeInline(intent.path)
-        const text = path ? formatFileText(fileIntentVerb(tool, chinese), path) : toolLabel(toolActivity(tool), chinese)
+    function toolFrame(block: Record<string, unknown>, memberKey: string, onlyThinking: boolean): ActivityFrame {
+        const name = normalizeInline(stringValue(block.name))
+        const args = recordOf(block.args)
+        const preparing = block.phase === "preparing"
+        const identity = stringValue(block.callId) || memberKey + ":" + (numberValue(block.time) ?? 0)
+        let file: FileIntent | null = null
+        if (name === "write" || name === "edit" || name === "apply_patch") {
+            file = readFileCall(name, block, !preparing || liveDiffOn(liveDiff), countDiff)
+        }
+        if (name === "run_code" && preparing) {
+            const code = args && argTextPrefix(args, "code", MAX_INTENT_LENGTH + 1)
+            const intent = code ? readFileIntent(code) : null
+            if (intent) file = liveDiffOn(liveDiff) ? intent : {tool: intent.tool, path: intent.path}
+        }
+        const tool = file?.tool ?? name
+        const icon = toolActivity(tool)
+        const added = tool === "run_code" ? readCodeLines(block) || undefined : file?.added
+        let text = ""
+        if (args && argHas(args, "description")) {
+            const description = argTextPrefix(args, "description", ARGUMENT_PREFIX_CHARS) ?? stringValue(argValue(args, "description"))
+            text = boundHead(normalizeInline(description), MAX_TEXT_UNITS)
+        }
+        if (!text && file?.path) text = boundTail(normalizeInline(file.path), MAX_TEXT_UNITS)
+        if (!text && !file) text = readToolDetail(args)
+        if (!text && icon === "questions") text = chinese ? "等你确认" : "Waiting for you"
+        if (!text) text = boundHead(tool, MAX_TEXT_UNITS)
         return {
-            kind: "file",
-            text,
-            signature: JSON.stringify(["file", identity, tool, path]),
-            onlyThinking,
-            ...(startTime === undefined ? {} : {startTime}),
+            kind: file ? "file" : "tool",
+            text, icon, tool, onlyThinking,
+            lineKey: JSON.stringify([groupKey, memberKey, identity, tool]),
+            ...(block.isError === true ? {failed: true} : {}),
+            ...(cachedStartTime === undefined ? {} : {startTime: cachedStartTime}),
             ...(added === undefined ? {} : {added}),
-            ...(removed === undefined ? {} : {removed}),
+            ...(file?.removed === undefined ? {} : {removed: file.removed}),
         }
     }
 
@@ -356,16 +363,17 @@ export function watchActivity(
                 dirty = false
                 if (disposed) break
                 let frame: ActivityFrame
+                const batch: ActivityFrame[] = []
                 try {
-                    frame = readFrame()
+                    frame = readFrame(batch)
                 } catch (_error) {
                     // 单个源或异常载荷不能打断组头，降级成空帧后等下一次更新恢复
                     frame = finalizeDraft(fallbackDraft())
                 }
-                if (lastFrame !== undefined && sameFrame(lastFrame, frame)) continue
+                if (!batch.length && lastFrame !== undefined && sameFrame(lastFrame, frame)) continue
                 lastFrame = frame
                 try {
-                    emit(frame)
+                    emit(frame, batch)
                 } catch (_error) {
                     // 外壳回调失败不能反向打断宿主源的发布或订阅
                 }
@@ -445,7 +453,7 @@ interface HiddenReasoning {
 
 type ReasoningView = ReasoningLine | HiddenReasoning
 
-type ToolActivity = "read" | "readImage" | "search" | "write" | "edit" | "commands" | "code"
+export type ToolActivity = "read" | "readImage" | "search" | "write" | "edit" | "commands" | "code"
     | "webSearch" | "webFetch" | "subagents" | "plan" | "questions" | "tools"
 
 const MAX_TEXT_UNITS = 160
@@ -455,25 +463,9 @@ const SIGNATURE_OPEN = "<signature>"
 const SIGNATURE_CLOSE = "</signature>"
 
 const DETAIL_KEYS = [
-    "title", "description", "objective", "task", "task_name", "name", "question", "questions", "prompt", "message",
+    "title", "objective", "task", "task_name", "name", "question", "questions", "prompt", "message",
     "command", "cmd", "queries", "query", "pattern", "url", "uri", "file_path", "path", "target", "action", "status",
 ] as const
-
-const TOOL_LABELS: Record<ToolActivity, {chinese: string; english: string}> = {
-    read: {chinese: "正在读取文件", english: "Reading files"},
-    readImage: {chinese: "正在读取图片", english: "Reading images"},
-    write: {chinese: "正在写入文件", english: "Writing files"},
-    search: {chinese: "正在搜索代码", english: "Searching code"},
-    edit: {chinese: "正在编辑文件", english: "Editing files"},
-    commands: {chinese: "正在运行命令", english: "Running commands"},
-    code: {chinese: "正在运行代码", english: "Running code"},
-    webSearch: {chinese: "正在搜索网页", english: "Searching the web"},
-    webFetch: {chinese: "正在访问网页", english: "Visiting web pages"},
-    subagents: {chinese: "正在协调子智能体", english: "Coordinating subagents"},
-    plan: {chinese: "正在更新计划", english: "Updating the plan"},
-    questions: {chinese: "等待你的操作", english: "Waiting for your action"},
-    tools: {chinese: "正在调用工具", english: "Calling tools"},
-}
 
 function recordOf(value: unknown): Record<string, unknown> | undefined {
     if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
@@ -502,11 +494,6 @@ function boundTail(text: string, maxUnits: number): string {
     const units = Array.from(text)
     if (units.length <= maxUnits) return text
     return "…" + units.slice(units.length - Math.max(1, maxUnits - 1)).join("")
-}
-
-function formatFileText(verb: string, path: string): string {
-    const room = Math.max(1, MAX_TEXT_UNITS - Array.from(verb).length - 1)
-    return verb + " " + boundTail(path, room)
 }
 
 function sameFrame(left: ActivityFrame, right: ActivityFrame): boolean {
@@ -594,6 +581,8 @@ function computeOnlyThinking(
 function findLatestRunningTool(
     members: readonly NativeMember[],
     nodes: ReadonlyMap<string, Record<string, unknown>>,
+    settledBlocks: WeakSet<object>,
+    onChild: (block: Record<string, unknown>, memberKey: string) => void,
 ): {block: Record<string, unknown>; memberKey: string} | undefined {
     const visitedObjects = new Set<object>()
     const seenCallIds = new Set<string>()
@@ -601,16 +590,19 @@ function findLatestRunningTool(
     let latestTime = -Infinity
 
     const visit = (block: Record<string, unknown>, memberKey: string, depth: number): void => {
-        if (depth > MAX_TOOL_DEPTH || visitedObjects.has(block)) return
+        if (depth > MAX_TOOL_DEPTH || visitedObjects.has(block) || settledBlocks.has(block)) return
         visitedObjects.add(block)
+        // DSH 复用已结束子树的快照，不必每次更新都重新处理整批旧调用。
+        if (block.kind === "tool-result") settledBlocks.add(block)
         const callId = stringValue(block.callId)
         if (callId !== "") {
             if (seenCallIds.has(callId)) return
             seenCallIds.add(callId)
         }
+        if (depth > 0) onChild(block, memberKey)
         if (block.kind !== "tool-result") {
-            const rawTime = numberValue(block.time)
-            const time = rawTime ?? (latest === undefined ? 0 : latestTime)
+            const question = toolActivity(stringValue(block.name)) === "questions"
+            const time = question ? Infinity : numberValue(block.time) ?? 0
             if (time >= latestTime) {
                 latest = {block, memberKey}
                 latestTime = time
@@ -628,7 +620,7 @@ function findLatestRunningTool(
         if (node === undefined || stringValue(node.kind) !== "tool-call") continue
         const data = recordOf(node.data)
         const root = data === undefined ? undefined : recordOf(data.root)
-        if (root !== undefined && root.kind !== "tool-result") visit(root, member.key, 0)
+        if (root !== undefined) visit(root, member.key, 0)
     }
     return latest
 }
@@ -694,20 +686,9 @@ function toolActivity(name: string): ToolActivity {
     if (name === "web_search") return "webSearch"
     if (name === "web_fetch") return "webFetch"
     if (name === "subagent" || name.startsWith("subagent_")) return "subagents"
-    if (["todo_write", "create_goal", "update_goal", "get_goal"].includes(name)) return "plan"
+    if (name.startsWith("timeline_") || ["todo_write", "create_goal", "update_goal", "get_goal"].includes(name)) return "plan"
     if (name === "ask_user_question" || name === "request_user_input") return "questions"
     return "tools"
-}
-
-function toolLabel(activity: ToolActivity, chinese: boolean): string {
-    const labels = TOOL_LABELS[activity]
-    return chinese ? labels.chinese : labels.english
-}
-
-function fileIntentVerb(tool: "write" | "edit" | "apply_patch", chinese: boolean): string {
-    if (tool === "write") return chinese ? "正在写入" : "Writing"
-    if (tool === "edit") return chinese ? "正在编辑" : "Editing"
-    return chinese ? "正在修改" : "Updating"
 }
 
 function liveDiffOn(liveDiff: () => boolean): boolean {
@@ -723,16 +704,6 @@ function argHas(args: Record<string, unknown>, key: string): boolean {
     if (typeof method !== "function") return true
     try {
         return Reflect.apply(method, args, [key]) === true
-    } catch (_error) {
-        return false
-    }
-}
-
-function argClosed(args: Record<string, unknown>): boolean {
-    const method = args.closed
-    if (typeof method !== "function") return false
-    try {
-        return Reflect.apply(method, args, []) === true
     } catch (_error) {
         return false
     }

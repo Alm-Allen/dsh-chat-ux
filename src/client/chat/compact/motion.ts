@@ -1,5 +1,7 @@
-/** 简洁组头的文字直接更新，只在整行切换时上下滑动。 */
-import type {ActivityFrame} from "./activity"
+import {followStep} from "../follow/follow-step"
+import {motion, type MotionFrame} from "../motion/scheduler"
+import {activityLabel, type ActivityFrame, type ToolActivity} from "./activity"
+import {createCompactCounts} from "./counts"
 import type {createWhalePlayback} from "./whale-playback"
 import {appendedTail} from "./motion-text"
 import {
@@ -13,7 +15,7 @@ import {
 export {COMPACT_MOTION_CSS} from "./motion-styles"
 
 export interface CompactMotionHandle {
-    update: (frame: ActivityFrame) => void
+    update: (frame: ActivityFrame, interval?: number) => void
     dispose: () => void
 }
 
@@ -30,6 +32,11 @@ export function mountCompactMotion(
     icon.setAttribute(COMPACT_ATTRIBUTE.icon, "")
     icon.setAttribute("aria-hidden", "true")
 
+    const toolIcon = doc.createElementNS(SVG_NS, "svg")
+    toolIcon.setAttribute("aria-hidden", "true")
+    toolIcon.style.cssText = "display:none;flex:none;width:14px;height:14px;margin-inline-end:5px"
+    let currentSymbol: Element | null | undefined
+
     // 单行文字
     const line = doc.createElement("span")
     line.setAttribute(COMPACT_ATTRIBUTE.line, "")
@@ -43,8 +50,7 @@ export function mountCompactMotion(
     track.appendChild(content)
     line.appendChild(track)
 
-    container.appendChild(icon)
-    container.appendChild(line)
+    container.append(icon, toolIcon, line)
     const releaseIcon = playback.mount(icon, turnStart)
 
     let disposed = false
@@ -54,11 +60,7 @@ export function mountCompactMotion(
     let ghost: HTMLSpanElement | null = null
     let ghostTimer = 0
     let snapTimer = 0
-    let countElement: HTMLSpanElement | null = null
-    let addElement: HTMLSpanElement | null = null
-    let removeElement: HTMLSpanElement | null = null
-    let shownAdded: number | undefined
-    let shownRemoved: number | undefined
+    let counts = createCompactCounts(content)
     const reduced = win.matchMedia("(prefers-reduced-motion: reduce)")
     let lineResizeObserver: ResizeObserver | null = null
 
@@ -68,69 +70,50 @@ export function mountCompactMotion(
         if (instant) nextContent.setAttribute(COMPACT_ATTRIBUTE.instant, "")
         const textNode = doc.createTextNode(nextText)
         nextContent.appendChild(textNode)
+        counts.dispose()
         track.replaceChild(nextContent, content)
         content = nextContent
+        counts = createCompactCounts(content)
         baseText = textNode
+    }
+
+    const scope = motion.createScope("compact-thinking", "decoration")
+    let position = {top: 0, velocity: 0}
+    let target = 0
+    let previousTime = 0
+    let thinking = false
+    let reset = true
+    let trimmed = false
+    const glide = ({time}: MotionFrame): void => {
+        if (position.top === target) return
+        const elapsed = previousTime ? time - previousTime : 16
+        previousTime = time
+        // 文字已按帧释放，不再截断落后距离，否则宽字符大块到达时仍会跳过一段。
+        position = reduced.matches ? {top: target, velocity: 0} : followStep(position, target, elapsed, Infinity)
+        if (position.top === target) previousTime = 0
+        track.style.transform = `translateX(${-position.top.toFixed(2)}px)`
+        if (position.top !== target) scope.schedule(glide)
     }
 
     const measureLine = (): void => {
         if (disposed) return
         const lineWidth = line.getBoundingClientRect().width
-        const trackWidth = track.getBoundingClientRect().width
-        // 容器还没挂上或正被折叠时宽度为 0，先保留现状，等尺寸恢复后再量
         if (!(lineWidth > 0)) return
-        if (trackWidth - lineWidth <= 0.5) {
-            line.removeAttribute(COMPACT_ATTRIBUTE.overflow)
-            track.style.transform = "translateX(0px)"
-            return
+        const overflow = track.getBoundingClientRect().width - lineWidth
+        const shift = overflow > 0.5 ? overflow + COMPACT_LINE_TAIL_CLEARANCE_PX : 0
+        if (shift > 0) line.setAttribute(COMPACT_ATTRIBUTE.overflow, "true")
+        else line.removeAttribute(COMPACT_ATTRIBUTE.overflow)
+        // 尾窗回收时坐标原点也左移，保留尚未追完的距离和速度。
+        if (trimmed) position.top = Math.max(0, shift - (target - position.top))
+        trimmed = false
+        target = shift
+        if (reset || !thinking || reduced.matches || position.top >= target) {
+            reset = false
+            previousTime = 0
+            position = {top: target, velocity: 0}
         }
-        line.setAttribute(COMPACT_ATTRIBUTE.overflow, "true")
-        const shift = Math.max(0, trackWidth - lineWidth + COMPACT_LINE_TAIL_CLEARANCE_PX)
-        track.style.transform = `translateX(${-shift.toFixed(2)}px)`
-    }
-
-    const syncCounts = (nextAdded: number | undefined, nextRemoved: number | undefined): boolean => {
-        const added = normalizeCount(nextAdded)
-        const removed = normalizeCount(nextRemoved)
-        if (added === shownAdded && removed === shownRemoved) return false
-        shownAdded = added
-        shownRemoved = removed
-        if (added === undefined && removed === undefined) {
-            countElement?.remove()
-            countElement = null
-            addElement = null
-            removeElement = null
-            return true
-        }
-        if (countElement === null) {
-            countElement = doc.createElement("span")
-            countElement.setAttribute(COMPACT_ATTRIBUTE.count, "")
-            container.appendChild(countElement)
-        }
-        if (added === undefined) {
-            addElement?.remove()
-            addElement = null
-        } else {
-            if (addElement === null) {
-                addElement = doc.createElement("span")
-                addElement.setAttribute(COMPACT_ATTRIBUTE.added, "")
-                if (removeElement === null) countElement.appendChild(addElement)
-                else countElement.insertBefore(addElement, removeElement)
-            }
-            addElement.textContent = `+${added}`
-        }
-        if (removed === undefined) {
-            removeElement?.remove()
-            removeElement = null
-        } else {
-            if (removeElement === null) {
-                removeElement = doc.createElement("span")
-                removeElement.setAttribute(COMPACT_ATTRIBUTE.removed, "")
-                countElement.appendChild(removeElement)
-            }
-            removeElement.textContent = `-${removed}`
-        }
-        return true
+        track.style.transform = `translateX(${-position.top.toFixed(2)}px)`
+        if (position.top !== target) scope.schedule(glide)
     }
 
     const snapTrack = (): void => {
@@ -139,11 +122,11 @@ export function mountCompactMotion(
         snapTimer = win.setTimeout(() => {
             snapTimer = 0
             if (disposed) return
-            track.removeAttribute(COMPACT_ATTRIBUTE.snap)
+            if (!thinking) track.removeAttribute(COMPACT_ATTRIBUTE.snap)
         }, COMPACT_SNAP_MS)
     }
 
-    const changeLine = (nextText: string, nextKey: string): void => {
+    const changeLine = (nextText: string, nextKey: string, interval?: number): void => {
         const now = win.performance.now()
         const burst = now - lastKeyChangeAt < COMPACT_BURST_MS
         if (ghost !== null) {
@@ -154,36 +137,61 @@ export function mountCompactMotion(
             win.clearTimeout(ghostTimer)
             ghostTimer = 0
         }
-        const slide = !reduced.matches && !burst && displayedText !== "" && nextText !== ""
+        const slide = !reduced.matches && (!burst || interval !== undefined) && displayedText !== "" && nextText !== ""
+        if (interval === undefined) {
+            line.style.removeProperty("--dsh-chat-ux-line-duration")
+            line.style.removeProperty("--dsh-chat-ux-line-easing")
+        } else {
+            line.style.setProperty("--dsh-chat-ux-line-duration", `${Math.min(110, interval)}ms`)
+            line.style.setProperty("--dsh-chat-ux-line-easing", interval <= 110 ? "linear" : "ease-out")
+        }
         if (slide) {
-            const ghostElement = doc.createElement("span")
+            // 退场保留这一行最后的文字和读数，不把旧数字轮挂到下一次调用上。
+            const ghostElement = content.cloneNode(true) as HTMLSpanElement
+            ghostElement.removeAttribute(COMPACT_ATTRIBUTE.content)
             ghostElement.setAttribute(COMPACT_ATTRIBUTE.ghost, "")
-            ghostElement.toggleAttribute(COMPACT_ATTRIBUTE.thinking, content.hasAttribute(COMPACT_ATTRIBUTE.thinking))
             ghostElement.setAttribute("aria-hidden", "true")
             ghostElement.style.transform = track.style.transform === "" ? "translateX(0px)" : track.style.transform
-            ghostElement.textContent = baseText.data
             line.appendChild(ghostElement)
             ghost = ghostElement
             ghostTimer = win.setTimeout(() => {
                 ghostTimer = 0
                 if (ghost === ghostElement) ghost = null
                 ghostElement.remove()
-            }, COMPACT_GHOST_MS)
+            }, interval === undefined ? COMPACT_GHOST_MS : Math.min(110, interval) + 24)
         }
+        reset = true
         snapTrack()
         replaceContent(nextText, !slide)
         displayedText = nextText
         currentLineKey = nextKey
         lastKeyChangeAt = now
-        if (!lineResizeObserver) measureLine()
+        measureLine()
     }
 
-    const update = ({text, lineKey, kind, added, removed}: ActivityFrame): void => {
+    const update = (frame: ActivityFrame, interval?: number): void => {
         if (disposed) return
-        const nextText = normalizeSingleLine(text)
-        const countsChanged = syncCounts(added, removed)
-        if (currentLineKey !== lineKey) changeLine(nextText, lineKey)
-        content.toggleAttribute(COMPACT_ATTRIBUTE.thinking, kind === "thinking")
+        const {lineKey, kind, added, removed, icon: activity, failed} = frame
+        const glyph = activity ? TOOL_GLYPHS[activity] : undefined
+        const symbol = glyph ? doc.getElementById(`dsw-icon-${failed ? "warning-outline" : glyph}-regular`) : undefined
+        if (symbol !== currentSymbol) {
+            currentSymbol = symbol
+            toolIcon.replaceChildren()
+            toolIcon.style.display = symbol ? "block" : "none"
+            if (symbol) {
+                // 文档级 <use> 不能跨 ShadowRoot 引用主题图集，只把当前图标带进组头。
+                const local = symbol.cloneNode(true) as Element
+                local.id = "dsh-chat-ux-compact-glyph"
+                const use = doc.createElementNS(SVG_NS, "use")
+                use.setAttribute("href", "#" + local.id)
+                toolIcon.append(local, use)
+            }
+        }
+        const nextText = normalizeSingleLine(activityLabel(frame, !symbol))
+        thinking = kind === "thinking"
+        if (currentLineKey !== lineKey) changeLine(nextText, lineKey, interval)
+        const countsChanged = counts.update(added, removed)
+        content.toggleAttribute(COMPACT_ATTRIBUTE.thinking, thinking || kind === "idle")
         if (nextText === displayedText) {
             if (countsChanged && !lineResizeObserver) measureLine()
             return
@@ -193,6 +201,8 @@ export function mountCompactMotion(
         if (tail !== undefined && baseText.length + tail.length <= nextText.length + 80) {
             baseText.appendData(tail)
         } else {
+            trimmed = thinking && tail !== undefined
+            reset = !trimmed
             snapTrack()
             baseText.data = nextText
         }
@@ -212,6 +222,7 @@ export function mountCompactMotion(
     const dispose = (): void => {
         if (disposed) return
         disposed = true
+        scope.dispose()
         releaseIcon()
         lineResizeObserver?.disconnect()
         win.removeEventListener("resize", measureLine)
@@ -219,11 +230,9 @@ export function mountCompactMotion(
         if (ghostTimer !== 0) win.clearTimeout(ghostTimer)
         if (snapTimer !== 0) win.clearTimeout(snapTimer)
         icon.remove()
+        toolIcon.remove()
         line.remove()
-        countElement?.remove()
-        countElement = null
-        addElement = null
-        removeElement = null
+        counts.dispose()
     }
 
     return {update, dispose}
@@ -236,7 +245,11 @@ function normalizeSingleLine(text: string): string {
         .trim()
 }
 
-function normalizeCount(value: number | undefined): number | undefined {
-    if (value === undefined || !Number.isFinite(value)) return undefined
-    return Math.max(0, Math.trunc(value))
+const TOOL_GLYPHS: Record<ToolActivity, string> = {
+    read: "browse-outline", readImage: "browse-outline", search: "search-outline",
+    edit: "edit-outline", write: "edit-outline", commands: "api-outline", code: "code-outline",
+    webSearch: "globe-outline", webFetch: "browse-outline", subagents: "agents-outline",
+    plan: "plan-outline", questions: "question-outline", tools: "sparkle",
 }
+
+const SVG_NS = "http://www.w3.org/2000/svg"

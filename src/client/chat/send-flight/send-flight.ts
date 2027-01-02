@@ -11,7 +11,7 @@
  */
 import {motion} from "../motion/scheduler"
 import {CHAT_FLOW_SELECTOR, COMPOSER_CARD_SELECTOR, COMPOSER_INPUT_SELECTOR, SUBMISSION_ECHO_SELECTOR} from '../../dom-contract'
-import {alphaOf, FLIGHT_MS, mountGhost, mountSlab, snapshotComposer, snapshotSlab} from './send-morph'
+import {alphaOf, FLIGHT_MS, mountGhost, mountSlab, morphProgress, riseProgress, snapshotComposer, snapshotSlab} from './send-morph'
 import type {HoldFrame, Morph} from './send-morph'
 import {isComposerSubmitButton, isComposerSubmitEnter} from './submit-gesture'
 
@@ -58,7 +58,7 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
 
     const motionScope = motion.createScope("send-flight", "interaction")
     /** 最近一次抓到的草稿起点。 */
-    let origin: DraftOrigin | null = null
+    let origin: HoldFrame | null = null
     /** 已经认过的回显行。安装时先把页面里躺着的那些认下来——恢复会话时它们也在。 */
     const handled = new WeakSet<Element>()
     /** 正在飞的那一段。读者连发时，最后一段说了算。 */
@@ -84,8 +84,8 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
         activeFlight.hidden?.removeAttribute(FLYING_ATTRIBUTE)
         row.setAttribute(FLYING_ATTRIBUTE, '')
         activeFlight.hidden = row
+        // 在绘制前藏好新行；落点统一由 tick 量，避免同一帧在这里再强制布局。
         activeFlight.bubble = findBubble(row)
-        followTarget(activeFlight)
     })
 
     /** 落定：先把真实行放出来，再扔掉替身。顺序反了会闪一下空白。 */
@@ -106,8 +106,8 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
     }
 
     /** 这一下飞不起来：把替身拆掉。输入卡片一直没藏过，不用还。 */
-    const dropHold = (draft: DraftOrigin): void => {
-        draft.frame.wrapper.remove()
+    const dropHold = (draft: HoldFrame): void => {
+        draft.wrapper.remove()
     }
 
     /**
@@ -138,7 +138,6 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
     const tick = (): void => {
         const activeFlight = flight
         if (activeFlight === null) return
-        // 起播后第一帧核对一次时间轴（见 `Morph.alignStart`）。
         activeFlight.morph.alignStart()
         const u = activeFlight.morph.progress()
         if (u >= 1) {
@@ -147,13 +146,13 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
             activeFlight.morph.compact(1)
             return
         }
+        if (u > 0) followTarget(activeFlight, u)
         activeFlight.morph.compact(u)
-        followTarget(activeFlight)
         motionScope.schedule(tick, "update")
     }
 
     /** 起一段飞行：把落点、采样、字层与动画补上，然后起跑。 */
-    const startFlight = (echo: HTMLElement, draft: DraftOrigin): void => {
+    const startFlight = (echo: HTMLElement, draft: HoldFrame): void => {
         // 上一段还在飞就先收掉它。不收的话旧替身会永远留在页面上（连发一次多一个幽灵），旧的那条真实行
         // 也永远带着「先藏起来」的标记——读者再也看不见那条消息。读者连发时「最后一段说了算」，这一步就是它。
         settle()
@@ -164,14 +163,14 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
         }
         const box = bubble.getBoundingClientRect()
         // 起点是替身挂上那一刻卡片的位置：它已经在屏幕上停在那了，这里只判它还能不能飞到终点。
-        const startAt = draft.frame.origin
+        const startAt = draft.origin
         const onSameScreen = sameScreen(startAt.left, box.left, window.innerWidth)
             && sameScreen(startAt.top, box.top, window.innerHeight)
         if (!onSameScreen) {
             dropHold(draft)
             return
         }
-        const morph = draft.frame.launch(bubble, box)
+        const morph = draft.launch(bubble, box)
         if (morph === null) {
             dropHold(draft)
             return
@@ -189,13 +188,13 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
         }
         rowWatcher.observe(document.body, {childList: true, subtree: true})
         rescue = window.setTimeout(settle, FLIGHT_MS + RESCUE_MARGIN_MS)
+        // 收拢最快的前 80 毫秒只让装饰稍后绘制，消息和滚动照常处理。
+        motion.deferDecorations(80)
         motionScope.schedule(tick, "update")
         // 落定交给位移那条动画自己。连发时 `flight` 已经换成新的一段，旧的那一轮比对不上、自然不落。
         morph.finished.then(() => {
             if (flight?.morph === morph) settle()
         })
-        // 起跑：只放开动画，起点由浏览器在下一次渲染更新时定（见 `Morph.play`）。
-        morph.play()
     }
 
     /**
@@ -246,10 +245,8 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
         // 上一段还挂着（连按两次回车，或者上一次没等到回显）：先收掉再挂新的。**要在量快照之前**：
         // 收掉的那一份正盖在卡片上，留着它量到的是叠了两层的样子。
         releaseHold()
-        const frame = mountDraft(input, card)
-        if (frame === null) return
-        // 卡片不藏、也不动：替身挂着的时候几乎透明，读者看到的还是原来那张输入框。
-        origin = {frame}
+        origin = mountDraft(input, card)
+        if (origin === null) return
         holdTimer = window.setTimeout(releaseHold, HOLD_MS)
         echoWatcher.observe(document.body, {childList: true, subtree: true})
     }
@@ -292,15 +289,8 @@ export function installSendFlight(readEnabled: () => boolean): () => void {
     }
 }
 
-/** 提交那一刻：替身已经挂在页面上、停在起手格。 */
-interface DraftOrigin {
-    /** 已经挂好的替身。 */
-    readonly frame: HoldFrame
-}
-
 /** 一段正在飞的动画。`hidden` 会在回显被换掉时改指新来的那一行。 */
 interface Flight {
-    /** 替身与它身上跑着的全部合成动画。 */
     readonly morph: Morph
     /** 起飞那一刻量到的终点位置。终点之后每动一下，差值都从这里算。 */
     readonly targetAt: { readonly left: number; readonly top: number }
@@ -317,20 +307,17 @@ interface Flight {
 /**
  * 把终点动了多少补到替身的最外层上。
  *
- * 这是每帧唯一的 JS：一次矩形读、至多一次样式写。飞行期间终点通常只动几十像素（提交后 dsh 自己会
- * 滚到底、回显会被正式行换掉），所以「整体补差」与「每帧按曲线重算位置」看起来是同一件事。
- *
- * 真实行的 rect 带着 `[data-chat-flow]` 的 `translateY`，但这一版不做落点让位，那一项恒为 0。
+ * 回显换成正式行时终点会跳动。按两轴各自的进度补偿，只移动终点，不带走输入卡片处的起点。
  */
-function followTarget(value: Flight): void {
+function followTarget(value: Flight, progress: number): void {
     const bubble = value.bubble
     if (bubble === null) return
     const box = bubble.getBoundingClientRect()
     // 行被摘走、新的还没挂上时，量到的是一个已经不在文档里的盒子（全 0）。停住不补，
     // 比把替身甩到左上角强——下一帧 observer 认到新行就接上了。
     if (box.width === 0) return
-    const shiftX = box.left - value.targetAt.left
-    const shiftY = box.top - value.targetAt.top
+    const shiftX = (box.left - value.targetAt.left) * morphProgress(progress)
+    const shiftY = (box.top - value.targetAt.top) * riseProgress(progress)
     if (shiftX === value.shiftedX && shiftY === value.shiftedY) return
     value.shiftedX = shiftX
     value.shiftedY = shiftY

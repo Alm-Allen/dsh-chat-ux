@@ -6,6 +6,7 @@ import {whale} from "../src/client/chat/compact/whale.ts"
 
 const {
     COMPACT_ATTRIBUTE,
+    COMPACT_COUNT_CSS,
     COMPACT_BURST_MS,
     COMPACT_GHOST_MS,
     COMPACT_KEY_ENTER_MS,
@@ -255,6 +256,16 @@ test("两轴分步位移共享八秒周期，滚出视口可暂停，思考行�
     assert.ok(COMPACT_MOTION_CSS.includes("--dsw-alias-label-tertiary"))
     assert.doesNotMatch(COMPACT_MOTION_CSS, /font-size:|--dsw-alias-label-secondary/)
     assert.doesNotMatch(COMPACT_MOTION_CSS, /opacity:|compact-chunk|background-position/)
+})
+
+test("脚本和文件读数随标题退场，不重播数字轮，按文件编辑字号和行高落定", () => {
+    assert.ok(COMPACT_COUNT_CSS.includes(`[${COMPACT_ATTRIBUTE.ghost}] .dsh-chat-ux-reel-cell { animation: none; }`))
+    assert.ok(COMPACT_COUNT_CSS.includes(`[${COMPACT_ATTRIBUTE.ghost}] .dsh-chat-ux-reel-was { display: none; }`))
+    assert.ok(COMPACT_COUNT_CSS.includes("font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 2px)"))
+    assert.ok(COMPACT_COUNT_CSS.includes("@keyframes dsh-chat-ux-reel-in"))
+    assert.ok(COMPACT_COUNT_CSS.includes("--dsh-chat-ux-reel-cell: calc(24px + var(--dsh-content-font-delta, 0px))"))
+    assert.ok(COMPACT_COUNT_CSS.includes("font-size: inherit"))
+    assert.ok(COMPACT_COUNT_CSS.includes("transform: none"))
 })
 
 test("单行动效样式只在溢出时遮罩，并保留最新字清晰区与减弱动态降级", () => {
