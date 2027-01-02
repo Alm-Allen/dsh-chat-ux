@@ -26,7 +26,6 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 
 - **File changes** show diffs for `write`, `edit`, and `apply_patch`, including calls made inside `run_code`. A multi-file patch lists paths and combined line counts on one row. Click a path to open the file or expand the row to review the changes by file.
 - **Caret motion**: the input caret slides, 80 ms, whether you type, arrow around, or click. It covers the main composer, the answer box of a question card, and the inline editor for queued messages (the one you use for follow-ups to a running subagent).
-- **Send bubble morph** (on by default): once sent, a slab the size and colour of the composer lifts off its top edge carrying the text you just typed, narrowing as it goes and re-wrapping to the shrinking width, then turning into the colour of the bubble it lands on — 350 ms in all. The composer itself stays put the whole time; the slab rises off it rather than the input being wiped and redrawn. A switch on the Plugins page turns it off.
 - **Each new ChatUX version switches to Compact once**: the first launch after an update sets **Work details** to **Compact** and records that version. If you switch back under Settings → **General** in the same version, the plugin leaves your choice alone until the next update.
 - **Cache-hit rate**: the pill under the composer keeps one decimal, and its colour walks a six-stop ramp from 90% to 99% — red below 90, deep green at 99 and above; the "Cache hit" label keeps the capsule's default text colour, and the colour scale applies only to the digits and percent sign that follow (the token total and separator in Detailed mode are unaffected too). When the reading changes, the digits that changed pop to their new values — each one drops back in from just below while the old digit fades out the other way (500 ms, lower digits starting later); a switch on the Plugins page turns it off.
 - **Context occupancy**: choose between the original gradient and a pie; the original gradient is the default. It keeps dsh's ring and colours the whole occupied arc in one colour that changes with token usage. The pie turns the ring into a solid 16px pie, cuts the occupied slice along a fold line and pushes it out with a constant 1.2px gap. Both use a six-stop scale driven by token usage: 250K green, 283.3K light green, 316.7K yellow, 350K orange-yellow, 400K red-orange, 450K red — green below 250K and red at 450K and above, with green to orange-yellow over 250K–350K and orange-yellow to red over 350K–450K. The reading takes the same colour, and the percentage beside it pops too. Switch under "Context meter style" on the Plugins page.
@@ -38,16 +37,16 @@ Chat UX follows new output, folds finished steps, and puts progress reports in t
 To install this release from GitHub, open **Plugins** → **Add plugin** in dsh and enter:
 
 ```
-github:Alm-Allen/dsh-chat-ux#v0.9.3
+github:Alm-Allen/dsh-chat-ux#v0.9.4
 ```
 
 Or install it in the `web` profile from the command line:
 
 ```sh
-dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.9.3
+dsh plugin --profile web add github:Alm-Allen/dsh-chat-ux#v0.9.4
 ```
 
-The repository includes the build output. Omitting `#v0.9.3` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version; npm releases and GitHub tags are published separately and may differ.
+The repository includes the build output. Omitting `#v0.9.4` resolves `main` at install time, not on every push. To upgrade, choose a newer tag from [GitHub Releases](https://github.com/Alm-Allen/dsh-chat-ux/releases). The package name alone (`@alm-allen/dsh-chat-ux`) installs the npm version; npm releases and GitHub tags are published separately and may differ.
 
 If the change does not appear, restart dsh and reload the page. The switch on the Plugins page disables the plugin. To uninstall it from the `web` profile, run:
 
@@ -64,7 +63,6 @@ Every switch lives on the plugin's own row on the **Plugins** page:
 | Automatic folding | on | When off, reasoning rows, process groups, and `run_code` program rows stop opening and closing on their own; clicking still works. |
 | Follow output | on | Turn off to use DSH’s own scrolling. |
 | Caret motion | On typing | Off / On move / On typing. |
-| Send bubble morph | on | When off, the message appears straight at its place, with no slab carrying its text. |
 | Cache-hit reels | on | When off, a changed rate swaps instantly. |
 | Context meter style | Original gradient | Choose Original gradient or Pie. |
 | Live change counts | on | Show `+n -m` as arguments stream into direct `write`, `edit`, and `apply_patch` calls. Turn this off to hide the live estimates. File paths, input size, and final counts stay visible. |
@@ -73,7 +71,7 @@ Every switch lives on the plugin's own row on the **Plugins** page:
 
 ## Compatibility
 
-- Chat UX `0.9.3` targets DSH `0.4.1-alpha.2`. In the expanded composer, Enter inserts a line break and Ctrl+Enter or Cmd+Enter sends. In the collapsed composer, Enter also sends. The animation follows these shortcuts and the main Send button without changing how DSH handles input.
+- Chat UX `0.9.4` targets DSH `0.4.1-alpha.2`. In the expanded composer, Enter inserts a line break and Ctrl+Enter or Cmd+Enter sends. In the collapsed composer, Enter also sends.
 - With plugin `0.4.7` on dsh Desktop `0.3.0-rc.4`, a user confirmed that the panel scrolls with the pointer over a report summary. This was not a full compatibility check.
 - An earlier item-by-item check was against dsh `0.3.0-rc.2` (0.4.2): the host attributes, tokens, seats, platform-module exports and client-loading contracts the plugin relies on were unchanged. The session panel and team toggle were introduced on dsh `0.3.0-rc.1`; task trees and reports use the experimental Timeline plugin. Reports cover the whole session and remain available across tree changes. Chat UX reads saved reports without enabling timed reports or making extra model calls. The toggle appears only in eligible root sessions.
 - `package.json` declares no `engines.dsh`; its client platform is `web`. Treat the check result for the corresponding dsh version as the compatibility statement.
