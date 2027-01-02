@@ -8156,7 +8156,7 @@ function compareVersions(left, right) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CHAT_UX_VERSION = void 0;
 // 由 scripts/wrap-client.cjs 按 package.json 的版本号替换后再打包
-exports.CHAT_UX_VERSION = "0.9.2";
+exports.CHAT_UX_VERSION = "0.9.3";
     };
 
     __registry["styles.js"] = function (module, exports, require) {
